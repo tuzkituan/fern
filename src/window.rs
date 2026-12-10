@@ -616,15 +616,30 @@ impl Workbench {
             let zone = drop_zone.clone();
             let hint = drop_hint.clone();
             let w = Rc::downgrade(&wb);
-            move |state: Option<gtk::gdk::ModifierType>| {
+            let area = editor_area.clone();
+            move |state: Option<(gtk::gdk::ModifierType, f64, f64)>| {
                 let Some(wb) = w.upgrade() else { return };
                 let over_editor = wb.active_editor().is_some();
                 match state {
-                    Some(m) => {
+                    Some((m, x, y)) => {
                         let shift = m.contains(gtk::gdk::ModifierType::SHIFT_MASK) && over_editor;
                         // Shift: text drop, so no tint (the caret shows where it goes).
                         zone.set_visible(!shift);
                         hint.set_visible(over_editor && !shift);
+                        // Tint where the file will go: a group, or the half
+                        // of it a split would take.
+                        let (zx, zy, zw, zh) = match wb.drop_spot(&area, x, y) {
+                            Some((_, side, (gx, gy, gw, gh))) => match side {
+                                -1 => (gx, gy, gw / 2, gh),
+                                1 => (gx + gw / 2, gy, gw - gw / 2, gh),
+                                _ => (gx, gy, gw, gh),
+                            },
+                            None => (0, 0, area.width(), area.height()),
+                        };
+                        zone.set_margin_start(zx);
+                        zone.set_margin_top(zy);
+                        zone.set_margin_end((area.width() - zx - zw).max(0));
+                        zone.set_margin_bottom((area.height() - zy - zh).max(0));
                     }
                     None => {
                         zone.set_visible(false);
@@ -634,13 +649,13 @@ impl Workbench {
             }
         };
         let f = feedback.clone();
-        file_drop_target.connect_enter(move |t, _, _| {
-            f(Some(t.current_event_state()));
+        file_drop_target.connect_enter(move |t, x, y| {
+            f(Some((t.current_event_state(), x, y)));
             gtk::gdk::DragAction::COPY
         });
         let f = feedback.clone();
-        file_drop_target.connect_motion(move |t, _, _| {
-            f(Some(t.current_event_state()));
+        file_drop_target.connect_motion(move |t, x, y| {
+            f(Some((t.current_event_state(), x, y)));
             gtk::gdk::DragAction::COPY
         });
         let f = feedback.clone();
@@ -671,9 +686,21 @@ impl Workbench {
                         }
                     }
                 }
+            // On a group's left or right edge: open in a new group there.
+            let spot = wb.drop_spot(&area, x, y);
+            if let Some((group, side, _)) = &spot
+                && paths.iter().any(|p| p.is_file()) {
+                    wb.set_active_group(group);
+                    if *side != 0 {
+                        wb.add_group_beside(*side > 0);
+                    }
+                }
+            let split = spot.is_some_and(|s| s.1 != 0);
             for path in paths {
                 if path.is_dir() {
                     wb.open_folder(&path);
+                } else if split {
+                    wb.open_in_active_group(&path);
                 } else {
                     wb.open_file(&path);
                 }
@@ -1788,10 +1815,65 @@ impl Workbench {
         }
     }
 
+    /// Where a file dragged over the editor area at (x, y) would go: the
+    /// group under it, the side (-1 left edge, 1 right edge, 0 middle), and
+    /// the group's bounds in `area` coordinates. Edges split only while
+    /// there is room for another group.
+    fn drop_spot(&self, area: &gtk::Overlay, x: f64, y: f64) -> Option<(adw::TabView, i32, (i32, i32, i32, i32))> {
+        let groups = self.groups.borrow();
+        if self.editor_stack.visible_child_name().as_deref() != Some("tabs") {
+            return None;
+        }
+        let can_split = groups.len() < 3;
+        for (view, b) in groups.iter() {
+            let Some(r) = b.compute_bounds(area) else { continue };
+            let (gx, gy, gw, gh) = (r.x() as f64, r.y() as f64, r.width() as f64, r.height() as f64);
+            if x < gx || x > gx + gw || y < gy || y > gy + gh {
+                continue;
+            }
+            // VS Code splits on the outer third of a group.
+            let side = match (x - gx) / gw.max(1.0) {
+                f if can_split && f < 0.3 => -1,
+                f if can_split && f > 0.7 => 1,
+                _ => 0,
+            };
+            return Some((view.clone(), side, (gx as i32, gy as i32, gw as i32, gh as i32)));
+        }
+        None
+    }
+
+    /// Opens `path` in the active group even when another group has it:
+    /// then this is a second view of the same file, as after Ctrl+\.
+    fn open_in_active_group(self: &Rc<Self>, path: &Path) {
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let existing = self.editors.borrow().iter().find(|e| e.path.borrow().as_deref() == Some(&path)).cloned();
+        match existing {
+            Some(e) => {
+                let view = e.split(&self.settings.borrow());
+                self.add_editor(view.clone());
+                crate::intel::update_symbols(&view);
+                view.view.grab_focus();
+            }
+            None => {
+                self.open_file(&path);
+            }
+        }
+    }
+
     /// A new, active group to the right of the active one.
     fn add_group_right(self: &Rc<Self>) -> adw::TabView {
+        self.add_group_beside(true)
+    }
+
+    /// A new, active group beside the active one.
+    fn add_group_beside(self: &Rc<Self>, right: bool) -> adw::TabView {
         let (tabs, group_box) = make_group();
-        let idx = self.groups.borrow().iter().position(|(v, _)| *v == self.tabs()).map_or(0, |i| i + 1);
+        let cur = self.groups.borrow().iter().position(|(v, _)| *v == self.tabs());
+        let idx = match cur {
+            Some(i) if right => i + 1,
+            Some(i) => i,
+            None => 0,
+        };
         self.detach_groups();
         self.groups.borrow_mut().insert(idx, (tabs.clone(), group_box.clone()));
         self.wire_group(&tabs, &group_box);
