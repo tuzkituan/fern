@@ -70,7 +70,14 @@ pub const COMMANDS: &[Command] = &[
     Command { title: "Quick Fix", action: "quick-fix" },
     Command { title: "Trigger Parameter Hints", action: "signature-help" },
     Command { title: "View: Split Editor", action: "split-editor" },
+    Command { title: "Run: Start", action: "run-app" },
+    Command { title: "Run: Stop", action: "stop-app" },
+    Command { title: "Run: Reload (Flutter Hot Reload)", action: "run-reload" },
+    Command { title: "Run: Restart (Flutter Hot Restart)", action: "run-restart" },
+    Command { title: "Run: Select Device", action: "run-select-device" },
     Command { title: "Extensions: Open Extensions Folder", action: "open-extensions-folder" },
+    Command { title: "Extensions: Show Extensions", action: "show-extensions" },
+    Command { title: "Extensions: Reload Extensions", action: "reload-extensions" },
     Command { title: "Markdown: Open Preview", action: "markdown-preview" },
     Command { title: "Markdown: Open Preview to the Side", action: "markdown-preview-side" },
     Command { title: "View: Toggle Zen Mode", action: "zen-mode" },
@@ -199,6 +206,7 @@ popover.fern-peek.warning > contents { border-top: 2px solid #e5a50a; }
 
 struct StatusBar {
     widget: gtk::Box,
+    device: gtk::Button,
     sync_button: gtk::Button,
     blame: gtk::Label,
     sync: gtk::Box,
@@ -253,6 +261,14 @@ pub struct Workbench {
     panel_stack: gtk::Stack,
     panel_buttons: Vec<(String, gtk::ToggleButton)>,
     references: gtk::Box,
+    /// The Run panel: a Flutter app's output and controls.
+    run_status: gtk::Label,
+    run_holder: adw::Bin,
+    run_term: RefCell<Option<vte4::Terminal>>,
+    /// The running program (F5) and whether it is still alive.
+    run_session: RefCell<Option<(crate::extensions::RunnerSpec, Rc<Cell<bool>>)>>,
+    run_device: RefCell<Option<crate::extensions::Device>>,
+    extensions_view: Rc<crate::extensions_view::ExtensionsView>,
     v_paned: gtk::Paned,
     h_paned: gtk::Paned,
     terminals: Rc<Terminals>,
@@ -302,7 +318,7 @@ impl Workbench {
 
         let (settings, settings_error) = Settings::load();
         let (extensions, extension_errors) = crate::extensions::load();
-        crate::extensions::use_snippets(&extensions);
+
 
         // ---- header bar ----
         let title = adw::WindowTitle::new("Fern", "");
@@ -373,6 +389,8 @@ impl Workbench {
         sidebar_stack.add_named(&sections.widget, Some("explorer"));
         sidebar_stack.add_named(&search.widget, Some("search"));
         sidebar_stack.add_named(&scm.widget, Some("scm"));
+        let extensions_view = crate::extensions_view::ExtensionsView::new();
+        sidebar_stack.add_named(&extensions_view.widget, Some("extensions"));
         let sidebar = gtk::Box::new(gtk::Orientation::Vertical, 0);
         sidebar.add_css_class("fern-sidebar");
         sidebar.set_width_request(180);
@@ -387,6 +405,7 @@ impl Workbench {
             ("explorer", "folder-symbolic", "Explorer (Ctrl+Shift+E)"),
             ("search", "edit-find-symbolic", "Search (Ctrl+Shift+F)"),
             ("scm", "fern-git-symbolic", "Source Control (Ctrl+Shift+G)"),
+            ("extensions", "application-x-addon-symbolic", "Extensions (Ctrl+Shift+X)"),
         ] {
             let b = flat_button(icon, tip);
             if name == "scm" {
@@ -483,11 +502,38 @@ impl Workbench {
         no_refs.set_vexpand(true);
         references.append(&no_refs);
         panel_stack.add_named(&references, Some("references"));
+        // Run: a Flutter app's output, with reload, restart and stop.
+        let run_status = gtk::Label::builder().label("Not running").xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build();
+        run_status.add_css_class("dim-label");
+        let run_bar = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        run_bar.add_css_class("fern-run-bar");
+        run_bar.append(&run_status);
+        for (icon, tip, action) in [
+            ("media-playback-start-symbolic", "Run (F5)", "win.run-app"),
+            ("view-refresh-symbolic", "Reload (or save a file)", "win.run-reload"),
+            ("system-reboot-symbolic", "Restart (Ctrl+Shift+F5)", "win.run-restart"),
+            ("media-playback-stop-symbolic", "Stop (Shift+F5)", "win.stop-app"),
+        ] {
+            let b = flat_button(icon, tip);
+            b.set_action_name(Some(action));
+            run_bar.append(&b);
+        }
+        let run_empty = adw::StatusPage::builder()
+            .icon_name("media-playback-start-symbolic")
+            .title("Nothing Running")
+            .description("Press F5 to run the project with its extension's runner (Flutter apps, for one)")
+            .build();
+        run_empty.add_css_class("compact");
+        let run_holder = adw::Bin::builder().child(&run_empty).vexpand(true).build();
+        let run_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        run_page.append(&run_bar);
+        run_page.append(&run_holder);
+        panel_stack.add_named(&run_page, Some("run"));
         let panel_header = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         panel_header.add_css_class("fern-panel-header");
         let mut panel_buttons = Vec::new();
         let mut group: Option<gtk::ToggleButton> = None;
-        for (name, label) in [("terminal", "Terminal"), ("problems", "Problems"), ("references", "References")] {
+        for (name, label) in [("terminal", "Terminal"), ("problems", "Problems"), ("references", "References"), ("run", "Run")] {
             let b = gtk::ToggleButton::builder().label(label).build();
             b.add_css_class("flat");
             b.set_group(group.as_ref());
@@ -603,6 +649,12 @@ impl Workbench {
             panel_stack,
             panel_buttons,
             references,
+            run_status: run_status.clone(),
+            run_holder: run_holder.clone(),
+            run_term: RefCell::default(),
+            run_session: RefCell::default(),
+            run_device: RefCell::default(),
+            extensions_view: extensions_view.clone(),
             v_paned,
             h_paned,
             terminals,
@@ -729,6 +781,7 @@ impl Workbench {
         wb.apply_settings();
         wb.show_sidebar_page("explorer");
         wb.update_status();
+        wb.extensions_changed();
         for e in extension_errors {
             wb.toast(&format!("Extension not loaded: {e}"));
         }
@@ -790,11 +843,15 @@ impl Workbench {
         widget.append(&utf8);
         widget.append(&eol);
         widget.append(&language);
+        // The device F5 runs on, for runners that have devices.
+        let device = gtk::Button::builder().action_name("win.run-select-device").tooltip_text("Select Device").visible(false).build();
+        device.add_css_class("flat");
+        widget.append(&device);
         let blame = label();
         blame.set_ellipsize(gtk::pango::EllipsizeMode::End);
         blame.set_max_width_chars(28);
         widget.insert_child_after(&blame, Some(&lsp));
-        StatusBar { widget, sync_button, blame, sync, sync_label, branch, problems, lsp, position, indent, eol, language, utf8, message }
+        StatusBar { widget, device, sync_button, blame, sync, sync_label, branch, problems, lsp, position, indent, eol, language, utf8, message }
     }
 
     fn setup_actions(self: &Rc<Self>, _app: &adw::Application) {
@@ -998,6 +1055,10 @@ impl Workbench {
             "find-references" => self.find_references(),
             "workspace-symbols" => self.workspace_symbols(),
             "split-editor" => self.split_editor(),
+            "run-app" => self.run_app(),
+            "stop-app" => self.run_stop(),
+            "run-reload" | "run-restart" => self.run_reload(name == "run-restart"),
+            "run-select-device" => self.select_device(None),
             "open-extensions-folder" => {
                 let dir = crate::extensions::user_dir();
                 let _ = std::fs::create_dir_all(&dir);
@@ -1086,6 +1147,16 @@ impl Workbench {
                 self.terminals.spawn(self.workspace.borrow().as_deref());
             }
             "show-explorer" => self.show_sidebar_page("explorer"),
+            "show-extensions" => self.show_sidebar_page("extensions"),
+            "reload-extensions" => {
+                let (exts, errors) = crate::extensions::load();
+                self.extensions.replace(exts);
+                for e in errors {
+                    self.toast(&format!("Extension not loaded: {e}"));
+                }
+                self.extensions_changed();
+                self.toast("Extensions reloaded");
+            }
             "show-search" => {
                 self.show_sidebar_page("search");
                 if let Some(e) = &editor
@@ -1274,9 +1345,9 @@ impl Workbench {
             w2.upgrade().is_some_and(|wb| wb.apply_workspace_edit(edit, utf8) > 0)
         }));
         let w3 = Rc::downgrade(self);
-        *self.lsp.on_notification.borrow_mut() = Some(Box::new(move |_server, method, params| {
+        *self.lsp.on_notification.borrow_mut() = Some(Box::new(move |server, method, params| {
             if let Some(wb) = w3.upgrade() {
-                wb.lsp_notification(method, params);
+                wb.lsp_notification(server, method, params);
             }
         }));
         *self.lsp.on_status.borrow_mut() = Some(Box::new(move |text| {
@@ -2289,6 +2360,15 @@ impl Workbench {
         }
         self.update_tab(editor);
         self.scm.schedule_refresh();
+        let lang = editor.source_language_id().map(|l| lsp::language_id(&l).to_string()).unwrap_or_default();
+        let reloads = self
+            .run_session
+            .borrow()
+            .as_ref()
+            .is_some_and(|(r, alive)| alive.get() && !r.reload.is_empty() && r.reload_on_save.contains(&lang));
+        if reloads && self.settings.borrow().reload_on_save {
+            self.run_reload(false);
+        }
         if editor.path.borrow().as_deref() == Some(Settings::path().as_path()) {
             let (settings, error) = Settings::load();
             self.settings.replace(settings);
@@ -2407,6 +2487,7 @@ impl Workbench {
         }
         self.show_sidebar_page("explorer");
         self.update_status();
+        self.update_device_button();
     }
 
     fn choose_file(self: &Rc<Self>) {
@@ -2482,7 +2563,7 @@ impl Workbench {
         let lang = lsp::language_id(&source_id).to_string();
         let root = self.project_root(&path);
         let custom = self.settings.borrow().lsp.get(&lang).cloned();
-        let servers = crate::extensions::servers_for(&self.extensions.borrow(), &lang, &path, &root, custom.as_ref(), |p| {
+        let servers = crate::extensions::servers_for(&self.active_extensions(), &lang, &path, &root, custom.as_ref(), |p| {
             glib::find_program_in_path(p).is_some()
         });
         editor.detach_lsp();
@@ -2573,24 +2654,22 @@ impl Workbench {
             .collect()
     }
 
-    /// Dart's closing labels ("// Padding") at the end of closing lines.
-    fn lsp_notification(&self, method: &str, params: &Value) {
-        if method != "dart/textDocument/publishClosingLabels" {
-            return;
-        }
+    /// Line labels a server sends (Dart's "// Padding" closing labels), as
+    /// its extension describes them.
+    fn lsp_notification(&self, server: &str, method: &str, params: &Value) {
+        let spec = self
+            .active_extensions()
+            .iter()
+            .flat_map(|e| e.language_server.iter())
+            .find(|s| s.name == server)
+            .and_then(|s| s.line_labels.clone())
+            .filter(|l| l.notification == method);
+        let Some(spec) = spec else { return };
         let Some(path) = params["uri"].as_str().and_then(lsp::path_for) else { return };
-        let on = self.settings.borrow().closing_labels;
-        let labels: Vec<(i32, String)> = params["labels"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|l| Some((l["range"]["end"]["line"].as_u64()? as i32, format!("// {}", l["label"].as_str()?))))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let labels = if self.settings.borrow().line_labels { crate::extensions::line_labels(&spec, params) } else { Vec::new() };
         for e in self.editors.borrow().iter() {
             if e.path.borrow().as_deref() == Some(path.as_path()) {
-                e.set_closing_labels(if on { &labels } else { &[] });
+                e.set_closing_labels(&labels);
             }
         }
     }
@@ -2602,7 +2681,7 @@ impl Workbench {
             && file.starts_with(ws) {
                 return ws.clone();
             }
-        let mut markers = crate::extensions::root_markers(&self.extensions.borrow());
+        let mut markers = crate::extensions::root_markers(&self.active_extensions());
         markers.push(".git".into());
         let parent = file.parent().unwrap_or(Path::new("/"));
         parent
@@ -3333,14 +3412,177 @@ impl Workbench {
         });
     }
 
-    /// Formats the editor with its language server, then runs `then`.
+    // ---- extensions ----
+
+    /// The extensions that are switched on.
+    fn active_extensions(&self) -> Vec<crate::extensions::Extension> {
+        let disabled = self.settings.borrow().disabled_extensions.clone();
+        self.extensions.borrow().iter().filter(|e| !disabled.contains(&e.name)).cloned().collect()
+    }
+
+    /// After extensions are switched, added or removed: snippets, servers,
+    /// runner and the Extensions view follow.
+    fn extensions_changed(self: &Rc<Self>) {
+        crate::extensions::use_snippets(&self.active_extensions());
+        let w = Rc::downgrade(self);
+        let toggle: Rc<dyn Fn(String, bool)> = Rc::new(move |name, on| {
+            let Some(wb) = w.upgrade() else { return };
+            wb.change_setting(Box::new(move |s| {
+                s.disabled_extensions.retain(|n| *n != name);
+                if !on {
+                    s.disabled_extensions.push(name);
+                }
+            }));
+            crate::extensions::use_snippets(&wb.active_extensions());
+            // Labels from a server that is going away.
+            for e in wb.editors.borrow().iter() {
+                e.set_closing_labels(&[]);
+            }
+            wb.reattach_all_lsp();
+            wb.update_device_button();
+        });
+        self.extensions_view.set(&self.extensions.borrow(), &self.settings.borrow().disabled_extensions, toggle);
+        self.reattach_all_lsp();
+        self.update_device_button();
+    }
+
+    // ---- run (F5) ----
+
+    /// The open folder's runner, from the extensions.
+    fn runner(&self) -> Option<(crate::extensions::RunnerSpec, PathBuf)> {
+        let root = self.workspace.borrow().clone()?;
+        crate::extensions::runner_for(&self.active_extensions(), &root).map(|r| (r, root))
+    }
+
+    fn update_device_button(&self) {
+        let shown = self.runner().is_some_and(|(r, _)| r.devices.is_some());
+        self.status.device.set_visible(shown);
+        let label = self.run_device.borrow().as_ref().map_or("No Device".to_string(), |d| d.name.clone());
+        self.status.device.set_label(&format!("📱 {label}"));
+    }
+
+    /// Picks a device from the runner's device list (`then` runs after).
+    fn select_device(self: &Rc<Self>, then: Option<Box<dyn FnOnce(&Rc<Self>)>>) {
+        let Some((runner, root)) = self.runner() else {
+            self.toast("This folder has nothing to run");
+            return;
+        };
+        let Some(list) = runner.devices.clone() else {
+            self.toast(&format!("{} has no devices to pick", runner.name));
+            return;
+        };
+        self.status.message.set_text("Finding devices…");
+        let w = Rc::downgrade(self);
+        let cmd = list.command.clone();
+        glib::spawn_future_local(async move {
+            let out = gio::spawn_blocking(move || crate::git::run_program(&cmd, &root, "")).await;
+            let Some(wb) = w.upgrade() else { return };
+            wb.status.message.set_text("");
+            let devices = match out {
+                Ok(Ok(json)) => crate::extensions::parse_devices(&json, &list),
+                Ok(Err(e)) => {
+                    wb.toast(&format!("Could not list devices: {e}"));
+                    return;
+                }
+                Err(_) => return,
+            };
+            if devices.is_empty() {
+                wb.toast("No devices found: connect a phone or start an emulator");
+                return;
+            }
+            let items = devices.iter().map(|d| (d.name.clone(), d.detail.clone())).collect();
+            let w = Rc::downgrade(&wb);
+            let then = RefCell::new(then);
+            palette::pick(&wb.window, "Select a device to run on", items, move |i| {
+                let Some(wb) = w.upgrade() else { return };
+                wb.run_device.replace(Some(devices[i].clone()));
+                wb.update_device_button();
+                if let Some(f) = then.borrow_mut().take() {
+                    f(&wb);
+                }
+            });
+        });
+    }
+
+    fn running(&self) -> bool {
+        self.run_session.borrow().as_ref().is_some_and(|(_, alive)| alive.get())
+    }
+
+    /// F5: runs the project with its extension's runner, in the Run panel's
+    /// terminal (where its own keys work too).
+    fn run_app(self: &Rc<Self>) {
+        let Some((runner, root)) = self.runner() else {
+            self.toast("Nothing to run here: no extension has a runner for this folder; use Tasks: Run Task");
+            return;
+        };
+        if self.running() {
+            self.show_panel_page("run");
+            self.toast("Already running: save to reload, Ctrl+Shift+F5 to restart");
+            return;
+        }
+        let device = self.run_device.borrow().clone();
+        if runner.devices.is_some() && device.is_none() {
+            self.select_device(Some(Box::new(|wb| wb.run_app())));
+            return;
+        }
+        let id = device.as_ref().map(|d| d.id.clone()).unwrap_or_default();
+        let argv: Vec<String> = runner.command.iter().map(|a| a.replace("{device}", &id)).collect();
+        self.save_all_quietly();
+        self.show_panel_page("run");
+        let alive = Rc::new(Cell::new(true));
+        let w = Rc::downgrade(self);
+        let a = alive.clone();
+        let term = self.terminals.program_terminal(&argv, &root, move |status| {
+            a.set(false);
+            if let Some(wb) = w.upgrade() {
+                wb.run_status.set_text(&format!("Stopped (exit status {status})"));
+            }
+        });
+        self.run_holder.set_child(Some(&term));
+        self.run_term.replace(Some(term));
+        let on = device.as_ref().map(|d| format!(" on {}", d.name)).unwrap_or_default();
+        let hint = if runner.reload.is_empty() { String::new() } else { " · save to reload".to_string() };
+        self.run_status.set_text(&format!("{}{on}{hint}", runner.name));
+        self.run_session.replace(Some((runner, alive)));
+    }
+
+    /// Types the runner's reload (or restart) key into the program.
+    fn run_reload(&self, full: bool) {
+        let session = self.run_session.borrow().clone().filter(|(_, alive)| alive.get());
+        let Some((runner, _)) = session else {
+            self.toast("Nothing is running: press F5");
+            return;
+        };
+        let key = if full { &runner.restart } else { &runner.reload };
+        if key.is_empty() {
+            self.toast(&format!("{} cannot {}", runner.name, if full { "restart" } else { "reload" }));
+            return;
+        }
+        if let Some(t) = &*self.run_term.borrow() {
+            vte4::prelude::TerminalExt::feed_child(t, key.as_bytes());
+        }
+    }
+
+    fn run_stop(&self) {
+        let session = self.run_session.borrow().clone().filter(|(_, alive)| alive.get());
+        let Some((runner, _)) = session else {
+            self.toast("Nothing is running");
+            return;
+        };
+        // The runner's own quit key, else Ctrl+C.
+        let key = if runner.stop.is_empty() { "\x03".to_string() } else { runner.stop.clone() };
+        if let Some(t) = &*self.run_term.borrow() {
+            vte4::prelude::TerminalExt::feed_child(t, key.as_bytes());
+        }
+    }
+
     /// The project's own formatter for this file (Prettier, Biome).
     fn project_formatter(&self, editor: &Editor) -> Option<(String, Vec<String>, PathBuf)> {
         let lang = lsp::language_id(&editor.source_language_id()?).to_string();
         let path = editor.path.borrow().clone()?;
         let root = self.project_root(&path);
         let (name, argv) =
-            crate::extensions::formatter_for(&self.extensions.borrow(), &lang, &path, &root, |p| glib::find_program_in_path(p).is_some())?;
+            crate::extensions::formatter_for(&self.active_extensions(), &lang, &path, &root, |p| glib::find_program_in_path(p).is_some())?;
         Some((name, argv, root))
     }
 
@@ -3378,6 +3620,8 @@ impl Workbench {
         });
     }
 
+    /// Formats the editor with the project's formatter or its language
+    /// server, then runs `then`.
     fn format(self: &Rc<Self>, editor: &Rc<Editor>, then: Option<Box<dyn FnOnce()>>) {
         if let Some((name, argv, root)) = self.project_formatter(editor) {
             self.format_with(editor, name, argv, root, then);

@@ -1,5 +1,6 @@
 # Tailwind CSS class completion and hover, beside the language's own server.
 name = "tailwind"
+description = "Tailwind CSS classes, in projects that use Tailwind"
 
 [[language_server]]
 name = "tailwind"

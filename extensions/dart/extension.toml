@@ -1,5 +1,6 @@
 # Dart and Flutter: the analysis server that ships with the SDK.
 name = "dart"
+description = "Dart and Flutter: the analysis server, closing labels, Flutter snippets, and running apps on a device with hot reload"
 
 [[language_server]]
 name = "dart"
@@ -10,6 +11,14 @@ root_markers = ["pubspec.yaml"]
 # workspaces. Closing labels ("// Padding") come as a Dart notification.
 initialization_options = { closingLabels = true, onlyAnalyzeProjectsWithOpenFiles = true, suggestFromUnimportedLibraries = true }
 
+# "// Padding" after the bracket that closes a widget.
+[language_server.line_labels]
+notification = "dart/textDocument/publishClosingLabels"
+list = "labels"
+line = "range.end.line"
+text = "label"
+prefix = "// "
+
 [language_server.settings.dart]
 completeFunctionCalls = true
 showTodos = false
@@ -17,3 +26,19 @@ showTodos = false
 [[snippets]]
 languages = ["dart"]
 path = "snippets/flutter.json"
+
+# F5 runs a Flutter app in a terminal; Fern types r, R and q into it.
+[[runner]]
+name = "Flutter"
+activation = ["pubspec.yaml#sdk: flutter"]
+command = ["flutter", "run", "-d", "{device}"]
+reload = "r"
+restart = "R"
+stop = "q"
+reload_on_save = ["dart"]
+
+[runner.devices]
+command = ["flutter", "devices", "--machine"]
+id = "id"
+name = "name"
+detail = "targetPlatform"

@@ -1,5 +1,6 @@
 # JavaScript and TypeScript, with JSX/TSX.
 name = "typescript"
+description = "JavaScript and TypeScript (with JSX/TSX), and React snippets"
 
 # TypeScript 7 (the native compiler) has its own language server and no
 # tsserver.js for typescript-language-server to drive.

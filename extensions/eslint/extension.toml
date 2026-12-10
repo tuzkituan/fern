@@ -1,5 +1,6 @@
 # ESLint problems and fixes, beside the language's own server.
 name = "eslint"
+description = "ESLint problems and fixes, in projects that use ESLint"
 
 [[language_server]]
 name = "eslint"

@@ -14,8 +14,10 @@ use std::path::{Path, PathBuf};
 #[serde(default)]
 pub struct Extension {
     pub name: String,
+    pub description: String,
     pub language_server: Vec<ServerSpec>,
     pub formatter: Vec<FormatterSpec>,
+    pub runner: Vec<RunnerSpec>,
     pub snippets: Vec<SnippetFile>,
     /// Where it was loaded from (None for a built-in).
     #[serde(skip)]
@@ -47,6 +49,97 @@ pub struct ServerSpec {
     pub initialization_options: Value,
     /// Answers to `workspace/configuration`, by section.
     pub settings: Value,
+    /// Labels a server sends for line ends (Dart's closing labels).
+    pub line_labels: Option<LineLabels>,
+}
+
+/// Where in a server notification the line labels are, as JSON paths.
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct LineLabels {
+    pub notification: String,
+    /// The list of labels in the params, e.g. "labels".
+    pub list: String,
+    /// In each label: its 0-based line ("range.end.line") and text.
+    pub line: String,
+    pub text: String,
+    pub prefix: String,
+}
+
+/// How to run a project (F5): a command in a terminal, the keys it takes,
+/// and where its device list comes from.
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct RunnerSpec {
+    pub name: String,
+    pub activation: Vec<String>,
+    /// `{device}` stands for the chosen device's id.
+    pub command: Vec<String>,
+    /// Text typed into the running program for these.
+    pub reload: String,
+    pub restart: String,
+    pub stop: String,
+    /// Saving a file of these languages reloads.
+    pub reload_on_save: Vec<String>,
+    pub devices: Option<DeviceList>,
+}
+
+/// A command printing a JSON list of devices, and the fields to show.
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct DeviceList {
+    pub command: Vec<String>,
+    pub id: String,
+    pub name: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    pub detail: String,
+}
+
+/// A JSON value by dotted path ("range.end.line").
+pub fn json_path<'a>(v: &'a Value, path: &str) -> &'a Value {
+    path.split('.').filter(|p| !p.is_empty()).fold(v, |v, p| &v[p])
+}
+
+fn json_text(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+/// Devices from a device command's output (text before the JSON is skipped).
+pub fn parse_devices(output: &str, spec: &DeviceList) -> Vec<Device> {
+    let start = output.find('[').unwrap_or(0);
+    let Ok(Value::Array(list)) = serde_json::from_str::<Value>(&output[start..]) else { return Vec::new() };
+    list.iter()
+        .filter(|d| d["isSupported"].as_bool() != Some(false))
+        .filter_map(|d| {
+            let id = json_text(json_path(d, &spec.id));
+            (!id.is_empty()).then(|| Device { id, name: json_text(json_path(d, &spec.name)), detail: json_text(json_path(d, &spec.detail)) })
+        })
+        .collect()
+}
+
+/// The labels in a notification, as (line, text).
+pub fn line_labels(spec: &LineLabels, params: &Value) -> Vec<(i32, String)> {
+    json_path(params, &spec.list)
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|l| {
+                    let line = json_path(l, &spec.line).as_u64()? as i32;
+                    Some((line, format!("{}{}", spec.prefix, json_text(json_path(l, &spec.text)))))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 impl Default for ServerSpec {
@@ -62,6 +155,7 @@ impl Default for ServerSpec {
             primary: true,
             initialization_options: Value::Null,
             settings: Value::Null,
+            line_labels: None,
         }
     }
 }
@@ -218,10 +312,15 @@ fn glob_match(pattern: &str, name: &str) -> bool {
     }
 }
 
-fn has_dependency(package_json: &Path, dep: &str) -> bool {
-    let Ok(text) = std::fs::read_to_string(package_json) else { return false };
-    let Ok(v) = serde_json::from_str::<Value>(&text) else { return false };
-    ["dependencies", "devDependencies", "peerDependencies"].iter().any(|k| v[k].get(dep).is_some())
+/// `package.json#dep`: a dependency; `other.file#text`: the file has text.
+fn has_dependency(file: &Path, what: &str) -> bool {
+    let Ok(text) = std::fs::read_to_string(file) else { return false };
+    if file.file_name().is_some_and(|n| n == "package.json") {
+        let Ok(v) = serde_json::from_str::<Value>(&text) else { return false };
+        ["dependencies", "devDependencies", "peerDependencies"].iter().any(|k| v[k].get(what).is_some())
+    } else {
+        text.contains(what)
+    }
 }
 
 /// True when the project has one of `activation`'s markers (or it is empty).
@@ -315,6 +414,14 @@ pub fn formatter_for(exts: &[Extension], lang: &str, file: &Path, root: &Path, f
         }
     }
     None
+}
+
+/// The runner for a project (F5), if an extension has one for it.
+pub fn runner_for(exts: &[Extension], root: &Path) -> Option<RunnerSpec> {
+    exts.iter().flat_map(|e| e.runner.iter()).find(|r| {
+        let as_server = ServerSpec { activation: r.activation.clone(), ..Default::default() };
+        activated(&as_server, &root.join("_"), root)
+    }).cloned()
 }
 
 /// Every root marker the extensions know, for finding a project's folder.
@@ -442,6 +549,24 @@ mod tests {
         assert_eq!(argv, ["prettier", "--stdin-filepath", &*file.to_string_lossy()]);
         assert_eq!(formatter_for(&e, "rust", &file, &dir, |_| true), None);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn dart_runner_devices_and_labels() {
+        let e = exts();
+        let dir = std::env::temp_dir().join(format!("fern-run-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(runner_for(&e, &dir), None);
+        std::fs::write(dir.join("pubspec.yaml"), "dependencies:\n  flutter:\n    sdk: flutter\n").unwrap();
+        let r = runner_for(&e, &dir).unwrap();
+        assert_eq!(r.command, ["flutter", "run", "-d", "{device}"]);
+        assert_eq!((r.reload.as_str(), r.restart.as_str()), ("r", "R"));
+        let d = parse_devices(r#"banner [{"name":"Linux","id":"linux","targetPlatform":"linux-x64"},{"name":"Old","id":"x","isSupported":false}]"#, r.devices.as_ref().unwrap());
+        assert_eq!(d, [Device { id: "linux".into(), name: "Linux".into(), detail: "linux-x64".into() }]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let spec = e.iter().find(|x| x.name == "dart").unwrap().language_server[0].line_labels.clone().unwrap();
+        let params = serde_json::json!({"labels": [{"range": {"end": {"line": 13}}, "label": "MaterialApp"}]});
+        assert_eq!(line_labels(&spec, &params), [(13, "// MaterialApp".to_string())]);
     }
 
     #[test]

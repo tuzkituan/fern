@@ -1,5 +1,6 @@
 # Language servers for Rust, Python, C/C++ and Go.
 name = "core"
+description = "Rust, Python, C/C++ and Go language servers"
 
 [[language_server]]
 name = "rust-analyzer"

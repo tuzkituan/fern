@@ -1,5 +1,6 @@
 # Biome formats on save and with Format Document, in projects that use it.
 name = "biome"
+description = "Biome formatting, in projects that use Biome"
 
 [[formatter]]
 name = "biome"

@@ -1,5 +1,6 @@
 # HTML, CSS (and SCSS/Less) and JSON, from vscode-langservers-extracted.
 name = "web"
+description = "HTML, CSS (SCSS, Less) and JSON"
 
 [[language_server]]
 name = "html"

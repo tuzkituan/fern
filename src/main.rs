@@ -8,6 +8,7 @@ mod editor;
 mod editor_git;
 mod explorer;
 mod extensions;
+mod extensions_view;
 mod folding;
 mod git;
 mod intel;

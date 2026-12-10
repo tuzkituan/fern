@@ -1,5 +1,6 @@
 # Prettier formats on save and with Format Document, in projects that use it.
 name = "prettier"
+description = "Prettier formatting, in projects that use Prettier"
 
 [[formatter]]
 name = "prettier"

@@ -469,6 +469,27 @@ impl Terminals {
         });
     }
 
+    /// A terminal running one program (the Run panel), with links and find;
+    /// `on_exit` gets its exit status.
+    pub fn program_terminal(self: &Rc<Self>, argv: &[String], cwd: &Path, on_exit: impl Fn(i32) + 'static) -> vte4::Terminal {
+        let term = self.base_terminal(Some(cwd));
+        term.set_scroll_on_keystroke(true);
+        let args: Vec<&str> = argv.iter().map(String::as_str).collect();
+        term.spawn_async(
+            vte4::PtyFlags::DEFAULT,
+            Some(&cwd.to_string_lossy()),
+            &args,
+            &[],
+            glib::SpawnFlags::SEARCH_PATH,
+            || {},
+            -1,
+            None::<&gio::Cancellable>,
+            |_| {},
+        );
+        term.connect_child_exited(move |_, status| on_exit(status));
+        term
+    }
+
     /// An interactive shell terminal.
     fn shell_terminal(self: &Rc<Self>, cwd: Option<&Path>) -> vte4::Terminal {
         let term = self.base_terminal(cwd);

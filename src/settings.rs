@@ -52,8 +52,14 @@ pub struct Settings {
     pub terminal_shell: String,
     pub terminal_scrollback: u32,
 
-    /// Dart's "// Widget" labels after closing brackets.
-    pub closing_labels: bool,
+    /// Labels language servers put at line ends (Dart's "// Padding").
+    #[serde(alias = "closing_labels")]
+    pub line_labels: bool,
+    /// Saving a file reloads the running program, when its runner can
+    /// (Flutter hot reload).
+    pub reload_on_save: bool,
+    /// Extensions switched off in the Extensions view.
+    pub disabled_extensions: Vec<String>,
 
     /// Your own language server command per LSP language id; it replaces
     /// the extension's primary server for that language.
@@ -106,7 +112,9 @@ impl Default for Settings {
             terminal_font: CODE_FONT.into(),
             terminal_shell: String::new(),
             terminal_scrollback: 10_000,
-            closing_labels: true,
+            line_labels: true,
+            reload_on_save: true,
+            disabled_extensions: Vec::new(),
             lsp: BTreeMap::new(),
         }
     }
