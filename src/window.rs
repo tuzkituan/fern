@@ -20,8 +20,19 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+fn initialize_args(kind: &str) -> Value {
+    json!({"clientID": "fern", "clientName": "Fern", "adapterID": kind, "linesStartAt1": true, "columnsStartAt1": true,
+           "pathFormat": "path", "supportsVariableType": true, "supportsStartDebuggingRequest": true})
+}
+
 /// A debug session: the adapter and where the program is paused.
 struct DebugSession {
+    /// Tells this session's events from its parent's.
+    id: u32,
+    /// For TCP adapters: their port, where child sessions connect.
+    port: Option<u16>,
+    /// The session that asked for this one (js-debug); kept alive with it.
+    parent: Option<Rc<DebugSession>>,
     adapter: Rc<crate::dap::Adapter>,
     spec: crate::extensions::DebuggerSpec,
     thread: Cell<i64>,
@@ -301,6 +312,7 @@ pub struct Workbench {
     logs: Rc<crate::logs::LogsPanel>,
     debug: Rc<crate::debug::DebugView>,
     debug_session: RefCell<Option<Rc<DebugSession>>>,
+    debug_ids: Cell<u32>,
     breakpoints: RefCell<crate::debug::Breakpoints>,
     v_paned: gtk::Paned,
     h_paned: gtk::Paned,
@@ -703,6 +715,7 @@ impl Workbench {
             logs: logs.clone(),
             debug: debug_view.clone(),
             debug_session: RefCell::default(),
+            debug_ids: Cell::new(0),
             breakpoints: RefCell::default(),
             v_paned,
             h_paned,
@@ -2538,6 +2551,7 @@ impl Workbench {
         if dirty.is_empty() {
             self.save_session();
             self.lsp.shutdown();
+            self.end_debug();
             return glib::Propagation::Proceed;
         }
         let names = dirty.iter().map(|e| e.title()).collect::<Vec<_>>().join(", ");
@@ -2567,6 +2581,7 @@ impl Workbench {
             }
             wb.save_session();
             wb.lsp.shutdown();
+            wb.end_debug();
             wb.force_close.set(true);
             wb.window.close();
         });
@@ -2716,13 +2731,17 @@ impl Workbench {
     /// Runs an extension's install command in a task terminal, then starts
     /// the server for the open files.
     fn install_server(self: &Rc<Self>, name: &str) {
-        let spec = self.extensions.borrow().iter().flat_map(|e| e.language_server.iter()).find(|s| s.name == name).cloned();
-        let Some(spec) = spec.filter(|s| !s.install.is_empty()) else { return };
+        let install = {
+            let exts = self.extensions.borrow();
+            let server = exts.iter().flat_map(|e| e.language_server.iter()).find(|s| s.name == name).map(|s| s.install.clone());
+            server.or_else(|| exts.iter().flat_map(|e| e.debugger.iter()).find(|d| d.name == name).map(|d| d.install.clone()))
+        };
+        let Some(install) = install.filter(|i| !i.is_empty()) else { return };
         let cwd = self.workspace.borrow().clone().unwrap_or_else(glib::home_dir);
         self.show_panel_page("terminal");
         let w = Rc::downgrade(self);
         let name = name.to_string();
-        self.terminals.run_task(&format!("Install {name}"), &spec.install, &cwd, move |ok, _| {
+        self.terminals.run_task(&format!("Install {name}"), &install, &cwd, move |ok, _| {
             let Some(wb) = w.upgrade() else { return };
             if !ok {
                 wb.toast(&format!("Installing {name} failed: see the terminal"));
@@ -3607,17 +3626,40 @@ impl Workbench {
     }
 
     fn launch_debug(self: &Rc<Self>, spec: crate::extensions::DebuggerSpec, root: PathBuf, device: String) {
+        let home = glib::home_dir().to_string_lossy().into_owned();
+        let requires = spec.requires.replace("${home}", &home);
+        if !requires.is_empty() && !Path::new(&requires).exists() {
+            let Some(overlay) = self.status.widget.ancestor(adw::ToastOverlay::static_type()).and_downcast::<adw::ToastOverlay>() else { return };
+            let toast = adw::Toast::builder().title(format!("The {} debugger is not installed", spec.name)).timeout(8).build();
+            if !spec.install.is_empty() {
+                toast.set_button_label(Some("Install"));
+                toast.set_action_name(Some("win.install-server"));
+                toast.set_action_target_value(Some(&spec.name.to_variant()));
+            }
+            overlay.add_toast(toast);
+            return;
+        }
         let args = self.debug_arguments(&spec, &root, &device);
         self.save_all_quietly();
         self.debug.clear_console();
         self.show_sidebar_page("debug");
         self.show_panel_page("debug-console");
+        let id = self.debug_ids.get() + 1;
+        self.debug_ids.set(id);
         let w = Rc::downgrade(self);
-        let adapter = match crate::dap::Adapter::start(&spec.command, &root, move |ev, body| {
+        let on_event = move |ev: &str, body: &Value| {
             if let Some(wb) = w.upgrade() {
-                wb.debug_event(ev, body);
+                wb.debug_event(id, ev, body);
             }
-        }) {
+        };
+        let port = (spec.connect == "tcp").then(crate::dap::free_port).flatten();
+        let command: Vec<String> =
+            spec.command.iter().map(|a| a.replace("${home}", &home).replace("${port}", &port.map(|p| p.to_string()).unwrap_or_default())).collect();
+        let started = match port {
+            Some(p) => crate::dap::Adapter::start_tcp(&command, &root, p, on_event),
+            None => crate::dap::Adapter::start(&command, &root, on_event),
+        };
+        let adapter = match started {
             Ok(a) => a,
             Err(e) => {
                 self.toast(&format!("Could not start {}: {e}", spec.command.join(" ")));
@@ -3625,6 +3667,9 @@ impl Workbench {
             }
         };
         let session = Rc::new(DebugSession {
+            id,
+            port,
+            parent: None,
             adapter: adapter.clone(),
             spec: spec.clone(),
             thread: Cell::new(1),
@@ -3634,9 +3679,9 @@ impl Workbench {
             configured: Cell::new(false),
         });
         self.debug_session.replace(Some(session));
-        let a = Rc::downgrade(&adapter);
+        let w = Rc::downgrade(self);
         self.debug.set_fetch(Some(Rc::new(move |reference, store: &gio::ListStore| {
-            let Some(a) = a.upgrade() else { return };
+            let Some(a) = w.upgrade().and_then(|wb| wb.debug_session.borrow().as_ref().map(|s| s.adapter.clone())) else { return };
             let store = store.clone();
             glib::spawn_future_local(async move {
                 let Ok(r) = a.request("variables", json!({"variablesReference": reference})).await else { return };
@@ -3658,13 +3703,7 @@ impl Workbench {
         self.debug.status.set_text(&format!("Starting {}…", spec.name));
         let w = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let init = adapter
-                .request(
-                    "initialize",
-                    json!({"clientID": "fern", "clientName": "Fern", "adapterID": spec.kind, "linesStartAt1": true,
-                           "columnsStartAt1": true, "pathFormat": "path", "supportsVariableType": true}),
-                )
-                .await;
+            let init = adapter.request("initialize", initialize_args(&spec.kind)).await;
             let Some(wb) = w.upgrade() else { return };
             match init {
                 Ok(caps) => {
@@ -3686,9 +3725,61 @@ impl Workbench {
         });
     }
 
-    fn debug_event(self: &Rc<Self>, ev: &str, body: &Value) {
-        let Some(s) = self.debug_session.borrow().clone() else { return };
+    /// A child session a TCP adapter asks for (js-debug runs the program
+    /// in one): a new connection that becomes the session on show.
+    fn start_child_session(self: &Rc<Self>, parent: &Rc<DebugSession>, args: &Value) {
+        let Some(port) = parent.port else { return };
+        let id = self.debug_ids.get() + 1;
+        self.debug_ids.set(id);
+        let w = Rc::downgrade(self);
+        let adapter = crate::dap::Adapter::connect_to(None, port, move |ev, body| {
+            if let Some(wb) = w.upgrade() {
+                wb.debug_event(id, ev, body);
+            }
+        });
+        let child = Rc::new(DebugSession {
+            id,
+            port: Some(port),
+            parent: Some(parent.clone()),
+            adapter: adapter.clone(),
+            spec: parent.spec.clone(),
+            thread: Cell::new(0),
+            stopped: Cell::new(false),
+            frames: RefCell::default(),
+            frame: Cell::new(None),
+            configured: Cell::new(false),
+        });
+        self.debug_session.replace(Some(child));
+        let kind = parent.spec.kind.clone();
+        let request = args["request"].as_str().unwrap_or("launch").to_string();
+        let config = args["configuration"].clone();
+        let w = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            if let Ok(caps) = adapter.request("initialize", initialize_args(&kind)).await {
+                adapter.capabilities.replace(caps);
+            }
+            if let (Err(e), Some(wb)) = (adapter.request(&request, config).await, w.upgrade()) {
+                wb.debug.print(&format!("Could not start the program: {e}\n"), "stderr");
+            }
+        });
+    }
+
+    fn debug_event(self: &Rc<Self>, id: u32, ev: &str, body: &Value) {
+        let Some(active) = self.debug_session.borrow().clone() else { return };
+        let s = if active.id == id {
+            active.clone()
+        } else if let Some(p) = active.parent.clone().filter(|p| p.id == id) {
+            p
+        } else {
+            return;
+        };
+        // A parent that handed over to a child: only its output and end matter.
+        if !Rc::ptr_eq(&s, &active) && !matches!(ev, "output" | "terminated" | "fern.exit" | "fern.startDebugging") {
+            return;
+        }
         match ev {
+            "fern.startDebugging" => self.start_child_session(&s, body),
+            "initialized" if s.configured.get() => {}
             "initialized" => {
                 let files: Vec<PathBuf> = self.breakpoints.borrow().keys().cloned().collect();
                 for f in files {
@@ -3723,8 +3814,11 @@ impl Workbench {
                     s.thread.set(t);
                 }
                 s.stopped.set(true);
-                let reason = body["description"].as_str().or(body["reason"].as_str()).unwrap_or("pause");
-                self.debug.status.set_text(&format!("{}: paused on {reason}", s.spec.name));
+                let what = match body["description"].as_str() {
+                    Some(d) => d.to_string(),
+                    None => format!("Paused on {}", body["reason"].as_str().unwrap_or("pause")),
+                };
+                self.debug.status.set_text(&format!("{}: {what}", s.spec.name));
                 self.load_stack(&s);
             }
             "continued" => {
@@ -3858,6 +3952,9 @@ impl Workbench {
     fn stop_debug(self: &Rc<Self>) {
         let Some(s) = self.debug_session.borrow().clone() else { return };
         s.adapter.send("disconnect", json!({"terminateDebuggee": true}));
+        if let Some(p) = &s.parent {
+            p.adapter.send("disconnect", json!({"terminateDebuggee": true}));
+        }
         self.debug.status.set_text(&format!("{}: stopping…", s.spec.name));
         // An adapter that does not end on its own is stopped.
         let w = Rc::downgrade(self);

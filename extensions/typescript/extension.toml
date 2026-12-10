@@ -1,6 +1,6 @@
 # JavaScript and TypeScript, with JSX/TSX.
 name = "typescript"
-description = "JavaScript and TypeScript (with JSX/TSX), and React snippets"
+description = "JavaScript and TypeScript (with JSX/TSX), React snippets, and debugging Node programs with js-debug"
 
 # TypeScript 7 (the native compiler) has its own language server and no
 # tsserver.js for typescript-language-server to drive.
@@ -24,3 +24,21 @@ install = "bun add -g typescript-language-server typescript"
 [[snippets]]
 languages = ["javascriptreact", "typescriptreact"]
 path = "snippets/react.json"
+
+# F5 debugs the open file with Node through js-debug, which serves DAP over
+# TCP and runs the program in a child session.
+[[debugger]]
+name = "Node"
+type = "node"
+activation = ["package.json"]
+connect = "tcp"
+command = ["node", "${home}/.local/share/fern/adapters/js-debug/src/dapDebugServer.js", "${port}", "127.0.0.1"]
+requires = "${home}/.local/share/fern/adapters/js-debug/src/dapDebugServer.js"
+install = "mkdir -p ~/.local/share/fern/adapters && curl -fsSL https://github.com/microsoft/vscode-js-debug/releases/download/v1.140.1/js-debug-dap-v1.140.1.tar.gz | tar xz -C ~/.local/share/fern/adapters"
+
+[debugger.arguments]
+type = "pwa-node"
+request = "launch"
+program = "${file}"
+cwd = "${workspaceFolder}"
+skipFiles = ["<node_internals>/**"]

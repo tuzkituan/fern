@@ -109,6 +109,12 @@ pub struct DebuggerSpec {
     pub reload_request: String,
     pub restart_request: String,
     pub reload_on_save: Vec<String>,
+    /// "tcp": the adapter serves DAP on `${port}` (js-debug); else stdio.
+    pub connect: String,
+    /// A file the adapter needs; when missing, `install` is offered.
+    /// `${home}` works here and in `command`.
+    pub requires: String,
+    pub install: String,
 }
 
 /// A color literal format, for swatches: a regex with named groups (see
@@ -723,6 +729,12 @@ mod tests {
         let f = debugger_for(&e, &dir).unwrap();
         assert_eq!((f.name.as_str(), f.device, f.reload_request.as_str()), ("Flutter", true, "hotReload"));
         assert_eq!(f.arguments["deviceId"], "${device}");
+        std::fs::write(dir.join("pubspec.yaml"), "").unwrap();
+        std::fs::remove_file(dir.join("pubspec.yaml")).unwrap();
+        std::fs::write(dir.join("package.json"), "{}").unwrap();
+        let n = debugger_for(&e, &dir).unwrap();
+        assert_eq!((n.name.as_str(), n.kind.as_str(), n.connect.as_str()), ("Node", "node", "tcp"));
+        assert_eq!(n.arguments["type"], "pwa-node");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

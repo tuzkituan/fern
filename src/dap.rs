@@ -5,7 +5,8 @@ use gtk::glib;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::io::{BufReader, Write};
+use std::io::{BufReader, Read, Write};
+use std::net::TcpStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
@@ -17,7 +18,8 @@ pub struct Adapter {
     writer: mpsc::Sender<Vec<u8>>,
     seq: Cell<i64>,
     pending: RefCell<HashMap<i64, async_channel::Sender<Reply>>>,
-    child: RefCell<Child>,
+    /// The adapter process, when this connection started it.
+    child: RefCell<Option<Child>>,
     pub capabilities: RefCell<Value>,
 }
 
@@ -27,9 +29,24 @@ pub fn frame(msg: &Value) -> Vec<u8> {
     format!("Content-Length: {}\r\n\r\n{}", body.len(), body).into_bytes()
 }
 
+/// A free local port for an adapter that serves DAP over TCP.
+pub fn free_port() -> Option<u16> {
+    std::net::TcpListener::bind("127.0.0.1:0").ok()?.local_addr().ok().map(|a| a.port())
+}
+
+/// Connects to a TCP adapter, retrying while it starts.
+fn connect(port: u16) -> Option<TcpStream> {
+    for _ in 0..50 {
+        if let Ok(s) = TcpStream::connect(("127.0.0.1", port)) {
+            return Some(s);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    None
+}
+
 impl Adapter {
-    /// Starts the adapter; `on_event(event, body)` gets its events, and
-    /// `("fern.exit", null)` when it ends.
+    /// Starts the adapter speaking DAP on stdio; see `with_io` for events.
     pub fn start(cmd: &[String], cwd: &Path, on_event: impl Fn(&str, &Value) + 'static) -> std::io::Result<Rc<Adapter>> {
         let mut child = Command::new(&cmd[0])
             .args(&cmd[1..])
@@ -38,21 +55,54 @@ impl Adapter {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
-        let mut stdin = child.stdin.take().unwrap();
+        let stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
+        Ok(Adapter::with_io(Some(child), move || Some((Box::new(stdout) as Box<dyn Read + Send>, Box::new(stdin) as Box<dyn Write + Send>)), on_event))
+    }
+
+    /// Starts an adapter that serves DAP on `port` (`cmd` already names
+    /// it), then connects.
+    pub fn start_tcp(cmd: &[String], cwd: &Path, port: u16, on_event: impl Fn(&str, &Value) + 'static) -> std::io::Result<Rc<Adapter>> {
+        let child = Command::new(&cmd[0]).args(&cmd[1..]).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+        Ok(Adapter::connect_to(Some(child), port, on_event))
+    }
+
+    /// Another connection to a TCP adapter (a child session).
+    pub fn connect_to(child: Option<Child>, port: u16, on_event: impl Fn(&str, &Value) + 'static) -> Rc<Adapter> {
+        Adapter::with_io(
+            child,
+            move || {
+                let s = connect(port)?;
+                let w = s.try_clone().ok()?;
+                Some((Box::new(s) as Box<dyn Read + Send>, Box::new(w) as Box<dyn Write + Send>))
+            },
+            on_event,
+        )
+    }
+
+    /// `open` makes the streams (on a thread: connecting may wait).
+    /// `on_event(event, body)` gets events, `("fern.startDebugging", args)`
+    /// for a child session the adapter asks for, and `("fern.exit", null)`
+    /// when the connection ends.
+    fn with_io(
+        child: Option<Child>,
+        open: impl FnOnce() -> Option<(Box<dyn Read + Send>, Box<dyn Write + Send>)> + Send + 'static,
+        on_event: impl Fn(&str, &Value) + 'static,
+    ) -> Rc<Adapter> {
         let (wtx, wrx) = mpsc::channel::<Vec<u8>>();
-        std::thread::spawn(move || {
-            for msg in wrx {
-                if stdin.write_all(&msg).and_then(|_| stdin.flush()).is_err() {
-                    break;
-                }
-            }
-        });
         let (rtx, rrx) = async_channel::unbounded::<Value>();
         std::thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            while let Some(msg) = crate::lsp::client::read_message(&mut reader) {
-                if rtx.send_blocking(msg).is_err() {
+            let Some((read, mut write)) = open() else { return };
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(read);
+                while let Some(msg) = crate::lsp::client::read_message(&mut reader) {
+                    if rtx.send_blocking(msg).is_err() {
+                        break;
+                    }
+                }
+            });
+            for msg in wrx {
+                if write.write_all(&msg).and_then(|_| write.flush()).is_err() {
                     break;
                 }
             }
@@ -72,29 +122,30 @@ impl Adapter {
                     Some("response") => {
                         let id = msg["request_seq"].as_i64().unwrap_or(-1);
                         if let Some(tx) = a.pending.borrow_mut().remove(&id) {
-                            let reply = if msg["success"].as_bool() == Some(true) {
-                                Ok(msg["body"].clone())
-                            } else {
-                                Err(error_text(&msg))
-                            };
+                            let reply = if msg["success"].as_bool() == Some(true) { Ok(msg["body"].clone()) } else { Err(error_text(&msg)) };
                             let _ = tx.try_send(reply);
                         }
                     }
                     Some("event") => on_event(msg["event"].as_str().unwrap_or(""), &msg["body"]),
-                    // Reverse requests (runInTerminal, startDebugging) are not supported.
+                    // Child sessions are handled; runInTerminal is not.
                     Some("request") => {
+                        let ok = msg["command"] == "startDebugging";
                         let seq = a.next_seq();
-                        let _ = a.writer.send(frame(&json!({
-                            "seq": seq, "type": "response", "request_seq": msg["seq"], "command": msg["command"],
-                            "success": false, "message": "not supported by Fern"
-                        })));
+                        let mut reply = json!({"seq": seq, "type": "response", "request_seq": msg["seq"], "command": msg["command"], "success": ok});
+                        if !ok {
+                            reply["message"] = json!("not supported by Fern");
+                        }
+                        let _ = a.writer.send(frame(&reply));
+                        if ok {
+                            on_event("fern.startDebugging", &msg["arguments"]);
+                        }
                     }
                     _ => {}
                 }
             }
             on_event("fern.exit", &Value::Null);
         });
-        Ok(adapter)
+        adapter
     }
 
     fn next_seq(&self) -> i64 {
@@ -139,8 +190,10 @@ fn error_text(msg: &Value) -> String {
 
 impl Drop for Adapter {
     fn drop(&mut self) {
-        let _ = self.child.borrow_mut().kill();
-        let _ = self.child.borrow_mut().wait();
+        if let Some(c) = self.child.borrow_mut().as_mut() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
     }
 }
 
