@@ -18,6 +18,7 @@ mod multicursor;
 mod outline;
 mod palette;
 mod search;
+mod scroll_lock;
 mod settings;
 mod settings_page;
 mod terminal;

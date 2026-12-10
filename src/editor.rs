@@ -76,6 +76,7 @@ impl Editor {
         view.add_css_class("fern-editor");
 
         let scrolled = gtk::ScrolledWindow::builder().child(&view).hexpand(true).build();
+        crate::scroll_lock::install(&scrolled);
         let map = sourceview5::Map::new();
         map.set_view(&view);
         map.add_css_class("fern-minimap");
