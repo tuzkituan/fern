@@ -3456,6 +3456,9 @@ impl Workbench {
     /// runner and the Extensions view follow.
     fn extensions_changed(self: &Rc<Self>) {
         crate::extensions::use_snippets(&self.active_extensions());
+        for e in self.editors.borrow().iter() {
+            e.update_colors();
+        }
         let w = Rc::downgrade(self);
         let toggle: Rc<dyn Fn(String, bool)> = Rc::new(move |name, on| {
             let Some(wb) = w.upgrade() else { return };
@@ -3469,6 +3472,7 @@ impl Workbench {
             // Labels from a server that is going away.
             for e in wb.editors.borrow().iter() {
                 e.set_closing_labels(&[]);
+                e.update_colors();
             }
             wb.reattach_all_lsp();
             wb.update_device_button();

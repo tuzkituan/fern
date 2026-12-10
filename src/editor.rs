@@ -43,6 +43,8 @@ pub struct Editor {
     pub git: crate::editor_git::State,
     /// Dart closing labels at line ends.
     closing: sourceview5::AnnotationProvider,
+    colors: crate::colors::ColorGutter,
+    colors_on: Cell<bool>,
 }
 
 impl std::ops::Deref for Editor {
@@ -123,6 +125,8 @@ impl Editor {
             intel,
             git,
             closing,
+            colors: crate::colors::ColorGutter::default(),
+            colors_on: Cell::new(true),
         });
         editor.find.connect(&editor);
 
@@ -139,6 +143,13 @@ impl Editor {
 
         sourceview5::prelude::ViewExt::gutter(&editor.view, gtk::TextWindowType::Left)
             .insert(&editor.change_gutter, 100);
+        sourceview5::prelude::ViewExt::gutter(&editor.view, gtk::TextWindowType::Left).insert(&editor.colors, 50);
+        let weak = Rc::downgrade(&editor);
+        editor.colors.connect_pick(move |line| {
+            if let Some(e) = weak.upgrade() {
+                e.pick_color(line);
+            }
+        });
         editor.doc.add_gutter(&editor.change_gutter);
 
         // Typing in this view (not another view of the same file) may ask
@@ -219,6 +230,9 @@ impl Editor {
     }
 
     pub fn apply_settings(&self, s: &Settings) {
+        if self.colors_on.replace(s.color_swatches) != s.color_swatches {
+            self.update_colors();
+        }
         self.view.set_show_line_numbers(s.line_numbers);
         self.buffer.set_highlight_matching_brackets(s.bracket_matching);
         self.view.set_show_right_margin(s.ruler > 0);
@@ -270,8 +284,68 @@ impl Editor {
             e.update_fold_ranges();
             crate::intel::update_symbols(&e);
             crate::intel::schedule_inlays(&e);
+            e.update_colors();
         });
         self.fold_timer.replace(Some(id));
+    }
+
+    fn color_rules(&self) -> Vec<Rc<crate::colors::Rule>> {
+        let lang = self.source_language_id().map(|l| crate::lsp::language_id(&l).to_string()).unwrap_or_default();
+        crate::extensions::color_rules(&lang)
+    }
+
+    /// Swatches for the first color on each line.
+    pub fn update_colors(&self) {
+        let rules = if self.colors_on.get() { self.color_rules() } else { Vec::new() };
+        let mut colors = std::collections::HashMap::new();
+        if !rules.is_empty() && self.buffer.line_count() < 20_000 {
+            let r: Vec<&crate::colors::Rule> = rules.iter().map(|r| &**r).collect();
+            let (s, e) = self.buffer.bounds();
+            let text = self.buffer.text(&s, &e, true);
+            for (i, line) in text.lines().enumerate() {
+                if let Some(f) = crate::colors::find(&r, line) {
+                    let [red, g, b, a] = f.rgba;
+                    colors.insert(i as u32, gtk::gdk::RGBA::new(red as f32, g as f32, b as f32, a as f32));
+                }
+            }
+        }
+        self.colors.set_colors(colors);
+    }
+
+    /// Opens a color picker for the color on `line` and writes the choice
+    /// back in the same format.
+    fn pick_color(self: &Rc<Self>, line: u32) {
+        let rules = self.color_rules();
+        let r: Vec<&crate::colors::Rule> = rules.iter().map(|r| &**r).collect();
+        let Some(start) = self.buffer.iter_at_line(line as i32) else { return };
+        let mut end = start;
+        if !end.ends_line() {
+            end.forward_to_line_end();
+        }
+        let text = self.buffer.text(&start, &end, true).to_string();
+        let Some(found) = crate::colors::find(&r, &text) else { return };
+        let [red, g, b, a] = found.rgba;
+        let dialog = gtk::ColorDialog::builder().title("Pick a Color").with_alpha(true).build();
+        let window = self.view.root().and_downcast::<gtk::Window>();
+        let weak = Rc::downgrade(self);
+        let initial = gtk::gdk::RGBA::new(red as f32, g as f32, b as f32, a as f32);
+        dialog.choose_rgba(window.as_ref(), Some(&initial), None::<&gtk::gio::Cancellable>, move |res| {
+            let (Some(e), Ok(c)) = (weak.upgrade(), res) else { return };
+            let rules = e.color_rules();
+            let r: Vec<&crate::colors::Rule> = rules.iter().map(|r| &**r).collect();
+            let rgba = [c.red() as f64, c.green() as f64, c.blue() as f64, c.alpha() as f64];
+            let Some(new) = crate::colors::rewrite(&r, &found, rgba) else { return };
+            // Only if the line still has that color where it was.
+            let Some(mut s) = e.buffer.iter_at_line_offset(line as i32, found.start as i32) else { return };
+            let Some(mut t) = e.buffer.iter_at_line_offset(line as i32, found.end as i32) else { return };
+            if crate::colors::find(&r, &e.buffer.text(&s, &t, true)).is_none_or(|f| f.rgba != found.rgba) {
+                return;
+            }
+            e.buffer.begin_user_action();
+            e.buffer.delete(&mut s, &mut t);
+            e.buffer.insert(&mut s, &new);
+            e.buffer.end_user_action();
+        });
     }
 
     /// From the language server when it offers folding ranges, else indentation.

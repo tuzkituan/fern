@@ -30,3 +30,20 @@ command = ["vscode-json-language-server", "--stdio"]
 local = ["node_modules/.bin/vscode-json-language-server"]
 install = "bun add -g vscode-langservers-extracted"
 initialization_options = { provideFormatter = true }
+
+# Color swatches in the gutter; clicking one picks a new color.
+[[color]]
+languages = ["css", "scss", "less", "html"]
+pattern = '#(?P<hex>[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})\b'
+write = "#{rr}{gg}{bb}"
+write_alpha = "#{rr}{gg}{bb}{aa}"
+
+[[color]]
+languages = ["css", "scss", "less", "html"]
+pattern = 'rgba?\(\s*(?P<r>\d+)\s*,?\s*(?P<g>\d+)\s*,?\s*(?P<b>\d+)\s*(?:[,/]\s*(?P<a>[\d.]+%?)\s*)?\)'
+write = "rgb({r}, {g}, {b})"
+write_alpha = "rgba({r}, {g}, {b}, {a})"
+
+[[color]]
+languages = ["css", "scss", "less", "html"]
+pattern = 'hsla?\(\s*(?P<h>[\d.]+)(?:deg)?\s*,?\s*(?P<s>[\d.]+%)\s*,?\s*(?P<l>[\d.]+%)\s*(?:[,/]\s*(?P<a>[\d.]+%?)\s*)?\)'

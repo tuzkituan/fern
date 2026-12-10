@@ -202,6 +202,7 @@ impl SettingsPage {
         switch(&g, "Indent Guides", "Vertical lines at each indentation level", s.indent_guides, |s, v| s.indent_guides = v);
         switch(&g, "Sticky Scroll", "Keep the enclosing scopes visible at the top", s.sticky_scroll, |s, v| s.sticky_scroll = v);
         switch(&g, "Inlay Hints", "Show types and parameter names from the language server", s.inlay_hints, |s, v| s.inlay_hints = v);
+        switch(&g, "Color Swatches", "Show colors in the gutter; click one to pick a new color", s.color_swatches, |s, v| s.color_swatches = v);
         switch(&g, "Line Labels", "Labels language servers put at line ends, like which widget a bracket closes in Dart", s.line_labels, |s, v| s.line_labels = v);
         switch(&g, "Reload on Save", "Saving a file reloads the running program when it can, like Flutter's hot reload", s.reload_on_save, |s, v| s.reload_on_save = v);
         switch(&g, "Inline Blame", "Show who last changed the current line", s.inline_blame, |s, v| s.inline_blame = v);

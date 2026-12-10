@@ -42,3 +42,48 @@ command = ["flutter", "devices", "--machine"]
 id = "id"
 name = "name"
 detail = "targetPlatform"
+
+# Color swatches in the gutter; clicking one picks a new color.
+[[color]]
+languages = ["dart"]
+pattern = 'Color\(0x(?P<argb>[0-9A-Fa-f]{8})\)'
+write = "Color(0x{AA}{RR}{GG}{BB})"
+
+[[color]]
+languages = ["dart"]
+pattern = 'Color\.fromARGB\(\s*(?P<a255>\d+)\s*,\s*(?P<r>\d+)\s*,\s*(?P<g>\d+)\s*,\s*(?P<b>\d+)\s*\)'
+write = "Color.fromARGB({A}, {r}, {g}, {b})"
+
+[[color]]
+languages = ["dart"]
+pattern = 'Color\.fromRGBO\(\s*(?P<r>\d+)\s*,\s*(?P<g>\d+)\s*,\s*(?P<b>\d+)\s*,\s*(?P<a>[\d.]+)\s*\)'
+write = "Color.fromRGBO({r}, {g}, {b}, {a})"
+
+# Material colors (their 500 shade); other shades are left alone.
+[[color]]
+languages = ["dart"]
+pattern = 'Colors\.(?P<name>[a-zA-Z]+)(?P<skip>\.shade\d+|\[\d+\]|[a-zA-Z]*Accent)?\b'
+
+[color.names]
+red = "#F44336"
+pink = "#E91E63"
+purple = "#9C27B0"
+deepPurple = "#673AB7"
+indigo = "#3F51B5"
+blue = "#2196F3"
+lightBlue = "#03A9F4"
+cyan = "#00BCD4"
+teal = "#009688"
+green = "#4CAF50"
+lightGreen = "#8BC34A"
+lime = "#CDDC39"
+yellow = "#FFEB3B"
+amber = "#FFC107"
+orange = "#FF9800"
+deepOrange = "#FF5722"
+brown = "#795548"
+grey = "#9E9E9E"
+blueGrey = "#607D8B"
+black = "#000000"
+white = "#FFFFFF"
+transparent = "#00000000"

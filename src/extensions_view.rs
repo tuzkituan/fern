@@ -24,6 +24,7 @@ pub fn summary(e: &Extension) -> String {
         n(e.runner.len(), "runner", "runners"),
         n(e.command.len(), "command", "commands"),
         n(e.log.len(), "log", "logs"),
+        n(e.color.len(), "color format", "color formats"),
         n(e.loaded_snippets.len(), "snippet", "snippets"),
     ]
     .into_iter()

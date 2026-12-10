@@ -22,6 +22,7 @@ pub struct Extension {
     pub devices: Option<DeviceList>,
     pub command: Vec<CommandSpec>,
     pub log: Vec<LogSpec>,
+    pub color: Vec<ColorSpec>,
     pub snippets: Vec<SnippetFile>,
     /// Where it was loaded from (None for a built-in).
     #[serde(skip)]
@@ -86,6 +87,20 @@ pub struct RunnerSpec {
     /// Saving a file of these languages reloads.
     pub reload_on_save: Vec<String>,
     pub devices: Option<DeviceList>,
+}
+
+/// A color literal format, for swatches: a regex with named groups (see
+/// colors.rs) and how to write a color back.
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct ColorSpec {
+    pub languages: Vec<String>,
+    pub pattern: String,
+    pub write: String,
+    /// Used instead of `write` for colors that are not opaque.
+    pub write_alpha: String,
+    /// For a `name` group: name to `#rrggbb`.
+    pub names: std::collections::HashMap<String, String>,
 }
 
 /// A palette command: a shell script run in a task terminal, with
@@ -301,11 +316,17 @@ pub fn user_dir() -> PathBuf {
 
 /// All extensions: the built-in ones, then the user's (which replace a
 /// built-in of the same name). Errors name the folder that failed.
+fn builtins() -> Vec<Extension> {
+    BUILTIN.iter().filter_map(|(m, files)| parse(m, |p| files.iter().find(|(name, _)| *name == p).map(|(_, s)| s.to_string())).ok()).collect()
+}
+
+#[cfg(test)]
+pub fn load_builtins_for_tests() -> (Vec<Extension>, Vec<String>) {
+    (builtins(), Vec::new())
+}
+
 pub fn load() -> (Vec<Extension>, Vec<String>) {
-    let mut list: Vec<Extension> = BUILTIN
-        .iter()
-        .filter_map(|(m, files)| parse(m, |p| files.iter().find(|(name, _)| *name == p).map(|(_, s)| s.to_string())).ok())
-        .collect();
+    let mut list = builtins();
     let mut errors = Vec::new();
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(user_dir())
         .map(|r| r.flatten().map(|e| e.path()).filter(|p| p.join("extension.toml").is_file()).collect())
@@ -511,12 +532,21 @@ pub fn snippets_for<'a>(exts: &'a [Extension], lang: &str) -> Vec<&'a Snippet> {
 thread_local! {
     /// The loaded extensions' snippets, for the completion provider.
     static SNIPPETS: std::cell::RefCell<Vec<Snippet>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Their color formats, compiled, for swatches.
+    static COLORS: std::cell::RefCell<Vec<std::rc::Rc<crate::colors::Rule>>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Makes these extensions' snippets the ones completion offers.
+/// Makes these extensions' snippets and color formats the ones in use.
 pub fn use_snippets(exts: &[Extension]) {
     let all = exts.iter().flat_map(|e| e.loaded_snippets.iter().cloned()).collect();
     SNIPPETS.with(|s| *s.borrow_mut() = all);
+    let colors = exts.iter().flat_map(|e| e.color.iter()).filter_map(crate::colors::compile).map(std::rc::Rc::new).collect();
+    COLORS.with(|c| *c.borrow_mut() = colors);
+}
+
+/// The color formats for a language.
+pub fn color_rules(lang: &str) -> Vec<std::rc::Rc<crate::colors::Rule>> {
+    COLORS.with(|c| c.borrow().iter().filter(|r| r.spec.languages.iter().any(|l| l == lang)).cloned().collect())
 }
 
 /// Snippets offered for a language.
@@ -557,7 +587,7 @@ mod tests {
     use super::*;
 
     fn exts() -> Vec<Extension> {
-        BUILTIN.iter().filter_map(|(m, files)| parse(m, |p| files.iter().find(|(n, _)| *n == p).map(|(_, s)| s.to_string())).ok()).collect()
+        builtins()
     }
 
     #[test]

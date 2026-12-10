@@ -1,6 +1,7 @@
 // Callback fields are `RefCell<Option<Box<dyn Fn(..)>>>`; aliasing each one adds noise.
 #![allow(clippy::type_complexity)]
 
+mod colors;
 mod diff;
 mod document;
 mod editing;

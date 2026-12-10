@@ -58,6 +58,8 @@ pub struct Settings {
     /// Saving a file reloads the running program, when its runner can
     /// (Flutter hot reload).
     pub reload_on_save: bool,
+    /// Color swatches in the gutter (VS Code's color decorators).
+    pub color_swatches: bool,
     /// Extensions switched off in the Extensions view.
     pub disabled_extensions: Vec<String>,
 
@@ -115,6 +117,7 @@ impl Default for Settings {
             line_labels: true,
             reload_on_save: true,
             disabled_extensions: Vec::new(),
+            color_swatches: true,
             lsp: BTreeMap::new(),
         }
     }
