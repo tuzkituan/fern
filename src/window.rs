@@ -325,6 +325,12 @@ impl Workbench {
         let editor_stack = gtk::Stack::new();
         editor_stack.add_named(&empty, Some("empty"));
         editor_stack.add_named(&editors_box, Some("tabs"));
+        // Files dropped on the editor area (from Files, or dragged from the
+        // explorer) open; a folder opens as the workspace. Capture phase, so
+        // this wins over the text view inserting the path as text.
+        let file_drop = gtk::DropTarget::new(gtk::gdk::FileList::static_type(), gtk::gdk::DragAction::COPY | gtk::gdk::DragAction::MOVE);
+        file_drop.set_propagation_phase(gtk::PropagationPhase::Capture);
+        editor_stack.add_controller(file_drop.clone());
 
         // ---- bottom panel ----
         let terminals = Terminals::new();
@@ -430,6 +436,7 @@ impl Workbench {
             .build();
         window.add_css_class("fern");
 
+        let file_drop_target = file_drop;
         let wb = Rc::new(Workbench {
             window,
             title,
@@ -470,6 +477,19 @@ impl Workbench {
             closing_all: Cell::new(false),
         });
 
+        let w = Rc::downgrade(&wb);
+        file_drop_target.connect_drop(move |_, value, _, _| {
+            let (Some(wb), Ok(list)) = (w.upgrade(), value.get::<gtk::gdk::FileList>()) else { return false };
+            for f in list.files() {
+                let Some(path) = f.path() else { continue };
+                if path.is_dir() {
+                    wb.open_folder(&path);
+                } else {
+                    wb.open_file(&path);
+                }
+            }
+            true
+        });
         sidebar_toggle.bind_property("active", &wb.sidebar, "visible").bidirectional().sync_create().build();
         sidebar_toggle.set_active(true);
         wb.setup_actions(app);

@@ -39,7 +39,12 @@ fn workbench(app: &adw::Application, restore: bool) -> Rc<Workbench> {
 fn main() -> glib::ExitCode {
     let app = adw::Application::builder()
         .application_id(APP_ID)
-        .flags(gio::ApplicationFlags::HANDLES_OPEN)
+        .flags(if std::env::var_os("FERN_NON_UNIQUE").is_some() {
+            // Development aid: run beside an already open Fern instead of handing over to it.
+            gio::ApplicationFlags::HANDLES_OPEN | gio::ApplicationFlags::NON_UNIQUE
+        } else {
+            gio::ApplicationFlags::HANDLES_OPEN
+        })
         .build();
     app.connect_startup(|_| {
         sourceview5::init();

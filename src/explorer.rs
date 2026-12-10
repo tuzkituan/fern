@@ -182,6 +182,36 @@ impl Explorer {
                 }
             });
             expander.add_controller(click);
+
+            // Drag a row to the editor area to open it, or onto a folder to move it.
+            let drag = gtk::DragSource::new();
+            drag.set_actions(gtk::gdk::DragAction::COPY | gtk::gdk::DragAction::MOVE);
+            let item_weak = item.downgrade();
+            drag.connect_prepare(move |_, _, _| {
+                let item = item_weak.upgrade()?;
+                let file = item.item().and_downcast::<gtk::TreeListRow>()?.item().and_downcast::<gio::File>()?;
+                let list = gtk::gdk::FileList::from_array(&[file]);
+                Some(gtk::gdk::ContentProvider::for_value(&list.to_value()))
+            });
+            let ex = expander.clone();
+            drag.connect_drag_begin(move |src, _| {
+                src.set_icon(Some(&gtk::WidgetPaintable::new(Some(&ex))), 0, 0);
+            });
+            expander.add_controller(drag);
+
+            let drop = gtk::DropTarget::new(gtk::gdk::FileList::static_type(), gtk::gdk::DragAction::MOVE);
+            let item_weak = item.downgrade();
+            let w = weak.clone();
+            drop.connect_drop(move |_, value, _, _| {
+                let (Some(e), Some(item)) = (w.upgrade(), item_weak.upgrade()) else { return false };
+                let Some(target) = row_path(item.item()) else { return false };
+                let dir = if target.is_dir() { target } else { target.parent().map(Path::to_path_buf).unwrap_or(target) };
+                let Ok(list) = value.get::<gtk::gdk::FileList>() else { return false };
+                let sources: Vec<PathBuf> = list.files().iter().filter_map(|f| f.path()).collect();
+                e.confirm_move(sources, dir);
+                true
+            });
+            expander.add_controller(drop);
         });
         let git = self.git.clone();
         let bound = self.bound.clone();
@@ -198,7 +228,7 @@ impl Explorer {
                 icon.set_from_gicon(&icon_for(&path));
                 label.set_label(&path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
                 let rel = root_cell.borrow().as_ref().and_then(|r| path.strip_prefix(r).ok().map(|p| p.to_path_buf()));
-                expander.set_tooltip_text(rel.as_deref().and_then(|p| p.to_str()));
+                let _ = rel;
                 decorate(&hbox, &path, &git.borrow());
                 let mut b = bound.borrow_mut();
                 b.retain(|(w, _)| w.upgrade().is_some_and(|h| h != hbox));
@@ -284,6 +314,53 @@ impl Explorer {
         let sel = self.list.model()?.downcast::<gtk::SingleSelection>().ok()?;
         let path = row_path(sel.selected_item())?;
         Some(if path.is_dir() { path } else { path.parent()?.to_path_buf() })
+    }
+
+    /// Moves files into `dir` after asking, like VS Code's explorer drag.
+    fn confirm_move(self: &Rc<Self>, sources: Vec<PathBuf>, dir: PathBuf) {
+        let sources: Vec<PathBuf> = sources
+            .into_iter()
+            .filter(|s| s.parent() != Some(dir.as_path()) && !dir.starts_with(s))
+            .collect();
+        if sources.is_empty() {
+            return;
+        }
+        let names: Vec<String> = sources.iter().filter_map(|s| s.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
+        let dir_name = self
+            .root()
+            .and_then(|r| dir.strip_prefix(&r).ok().map(|p| p.display().to_string()))
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        let heading = if names.len() == 1 {
+            format!("Move “{}” into “{dir_name}”?", names[0])
+        } else {
+            format!("Move {} items into “{dir_name}”?", names.len())
+        };
+        let dialog = adw::AlertDialog::new(Some(&heading), None);
+        dialog.add_responses(&[("cancel", "Cancel"), ("move", "Move")]);
+        dialog.set_response_appearance("move", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("move"));
+        dialog.set_close_response("cancel");
+        let w = Rc::downgrade(self);
+        dialog.connect_response(None, move |_, resp| {
+            let Some(e) = w.upgrade() else { return };
+            if resp != "move" {
+                return;
+            }
+            for src in &sources {
+                let Some(name) = src.file_name() else { continue };
+                let target = dir.join(name);
+                if target.exists() {
+                    toast(&e.widget, &format!("“{}” already exists there", name.to_string_lossy()));
+                    continue;
+                }
+                if let Err(err) = std::fs::rename(src, &target) {
+                    toast(&e.widget, &err.to_string());
+                }
+            }
+            e.changed();
+        });
+        dialog.present(Some(&self.widget));
     }
 
     fn changed(&self) {

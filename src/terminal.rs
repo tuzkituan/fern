@@ -142,6 +142,24 @@ impl Terminals {
             }
         });
         term.add_controller(keys);
+
+        // Dropping files types their quoted paths, as VS Code's terminal does.
+        let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY | gdk::DragAction::MOVE);
+        let t = term.clone();
+        drop.connect_drop(move |_, value, _, _| {
+            let Ok(list) = value.get::<gdk::FileList>() else { return false };
+            let text = list
+                .files()
+                .iter()
+                .filter_map(|f| f.path())
+                .map(|p| format!("'{}'", p.to_string_lossy().replace('\'', "'\\''")))
+                .collect::<Vec<_>>()
+                .join(" ");
+            t.feed_child(format!("{text} ").as_bytes());
+            t.grab_focus();
+            true
+        });
+        term.add_controller(drop);
         page.set_icon(Some(&gio::ThemedIcon::new("utilities-terminal-symbolic")));
         let view = self.view.clone();
         term.connect_child_exited(move |t, _| {
