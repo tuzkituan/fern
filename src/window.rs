@@ -229,8 +229,23 @@ impl Workbench {
             .tooltip_text("Toggle Primary Side Bar (Ctrl+B)")
             .build();
         header.pack_start(&sidebar_toggle);
-        let open_button = flat_button("document-open-symbolic", "Open File (Ctrl+O)");
-        open_button.set_action_name(Some("win.open-file"));
+        // Folder icon opens a folder; the arrow offers the other ways to open.
+        let open_menu = gio::Menu::new();
+        for (label, action) in [("Open File…", "open-file"), ("Open Folder…", "open-folder"), ("Open Recent…", "open-recent")] {
+            let item = gio::MenuItem::new(Some(label), Some(&format!("win.{action}")));
+            if let Some(keys) = keymap::keys_for(action).filter(|k| !k.contains(' ')) {
+                item.set_attribute_value("accel", Some(&to_accel(keys).to_variant()));
+            }
+            open_menu.append_item(&item);
+        }
+        let open_button = adw::SplitButton::builder()
+            .icon_name("fern-folder-symbolic")
+            .action_name("win.open-folder")
+            .menu_model(&open_menu)
+            .tooltip_text("Open Folder (Ctrl+K Ctrl+O)")
+            .dropdown_tooltip("Open File, Folder or Recent")
+            .build();
+        open_button.add_css_class("flat");
         header.pack_start(&open_button);
 
         let menu = gio::Menu::new();
