@@ -193,9 +193,18 @@ impl Explorer {
                 let list = gtk::gdk::FileList::from_array(&[file]);
                 Some(gtk::gdk::ContentProvider::for_value(&list.to_value()))
             });
-            let ex = expander.clone();
-            drag.connect_drag_begin(move |src, _| {
-                src.set_icon(Some(&gtk::WidgetPaintable::new(Some(&ex))), 0, 0);
+            // A small name pill follows the pointer, like VS Code's drag label.
+            let item_weak = item.downgrade();
+            drag.connect_drag_begin(move |_, drag| {
+                let name = item_weak
+                    .upgrade()
+                    .and_then(|i| row_path(i.item()))
+                    .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                    .unwrap_or_default();
+                let pill = gtk::Label::new(Some(&name));
+                pill.add_css_class("fern-drag-pill");
+                gtk::DragIcon::for_drag(drag).set_child(Some(&pill));
+                drag.set_hotspot(-12, -10);
             });
             expander.add_controller(drag);
 

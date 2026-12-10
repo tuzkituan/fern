@@ -127,6 +127,9 @@ const CSS: &str = "
 .fern-find button { min-width: 26px; min-height: 26px; padding: 0 4px; }
 .fern-find entry { min-height: 28px; }
 .fern-statusbar .fern-message { font-style: italic; }
+.fern-drop-zone { background-color: alpha(var(--accent-bg-color), 0.16); box-shadow: inset 0 0 0 1px alpha(var(--accent-bg-color), 0.5); }
+.fern-drop-hint { background-color: var(--popover-bg-color); color: var(--popover-fg-color); border-radius: 6px; padding: 4px 10px; box-shadow: 0 1px 4px rgba(0,0,0,0.3); font-size: 0.9em; }
+.fern-drag-pill { background-color: var(--popover-bg-color); color: var(--popover-fg-color); border-radius: 99px; padding: 2px 10px; box-shadow: 0 0 0 1px alpha(currentColor, 0.15), 0 1px 3px rgba(0,0,0,0.3); font-size: 0.85em; }
 .fern-start-keys { font-family: monospace; padding: 1px 6px; border-radius: 5px; background-color: alpha(currentColor, 0.08); }
 ";
 
@@ -330,7 +333,25 @@ impl Workbench {
         // this wins over the text view inserting the path as text.
         let file_drop = gtk::DropTarget::new(gtk::gdk::FileList::static_type(), gtk::gdk::DragAction::COPY | gtk::gdk::DragAction::MOVE);
         file_drop.set_propagation_phase(gtk::PropagationPhase::Capture);
-        editor_stack.add_controller(file_drop.clone());
+        // VS Code style drop feedback: tint the editor area, and over an open
+        // editor say that Shift drops the path into the text instead.
+        let drop_zone = gtk::Box::builder().can_target(false).visible(false).hexpand(true).vexpand(true).build();
+        drop_zone.add_css_class("fern-drop-zone");
+        let drop_hint = gtk::Label::builder()
+            .use_markup(true)
+            .label("Hold <span font_family=\"monospace\" background=\"#80808040\"> Shift </span> to drop into editor")
+            .halign(gtk::Align::End)
+            .valign(gtk::Align::Start)
+            .margin_top(48)
+            .margin_end(24)
+            .can_target(false)
+            .visible(false)
+            .build();
+        drop_hint.add_css_class("fern-drop-hint");
+        let editor_area = gtk::Overlay::builder().child(&editor_stack).build();
+        editor_area.add_overlay(&drop_zone);
+        editor_area.add_overlay(&drop_hint);
+        editor_area.add_controller(file_drop.clone());
 
         // ---- bottom panel ----
         let terminals = Terminals::new();
@@ -392,7 +413,7 @@ impl Workbench {
 
         let v_paned = gtk::Paned::builder()
             .orientation(gtk::Orientation::Vertical)
-            .start_child(&editor_stack)
+            .start_child(&editor_area)
             .end_child(&panel)
             .resize_end_child(false)
             .shrink_end_child(false)
@@ -477,11 +498,66 @@ impl Workbench {
             closing_all: Cell::new(false),
         });
 
+        let feedback = {
+            let zone = drop_zone.clone();
+            let hint = drop_hint.clone();
+            let w = Rc::downgrade(&wb);
+            move |state: Option<gtk::gdk::ModifierType>| {
+                let Some(wb) = w.upgrade() else { return };
+                let over_editor = wb.active_editor().is_some();
+                match state {
+                    Some(m) => {
+                        let shift = m.contains(gtk::gdk::ModifierType::SHIFT_MASK) && over_editor;
+                        // Shift: text drop, so no tint (the caret shows where it goes).
+                        zone.set_visible(!shift);
+                        hint.set_visible(over_editor && !shift);
+                    }
+                    None => {
+                        zone.set_visible(false);
+                        hint.set_visible(false);
+                    }
+                }
+            }
+        };
+        let f = feedback.clone();
+        file_drop_target.connect_enter(move |t, _, _| {
+            f(Some(t.current_event_state()));
+            gtk::gdk::DragAction::COPY
+        });
+        let f = feedback.clone();
+        file_drop_target.connect_motion(move |t, _, _| {
+            f(Some(t.current_event_state()));
+            gtk::gdk::DragAction::COPY
+        });
+        let f = feedback.clone();
+        file_drop_target.connect_leave(move |_| f(None));
         let w = Rc::downgrade(&wb);
-        file_drop_target.connect_drop(move |_, value, _, _| {
+        let area = editor_area.clone();
+        file_drop_target.connect_drop(move |t, value, x, y| {
+            feedback(None);
             let (Some(wb), Ok(list)) = (w.upgrade(), value.get::<gtk::gdk::FileList>()) else { return false };
-            for f in list.files() {
-                let Some(path) = f.path() else { continue };
+            let paths: Vec<PathBuf> = list.files().iter().filter_map(|f| f.path()).collect();
+            // Shift over an editor: insert the paths (workspace-relative) at the drop point.
+            if t.current_event_state().contains(gtk::gdk::ModifierType::SHIFT_MASK)
+                && let Some(e) = wb.active_editor() {
+                    let root = wb.workspace.borrow().clone();
+                    let text = paths
+                        .iter()
+                        .map(|p| root.as_ref().and_then(|r| p.strip_prefix(r).ok()).unwrap_or(p).to_string_lossy().into_owned())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    if let Some(pt) = area.compute_point(&e.view, &gtk::graphene::Point::new(x as f32, y as f32)) {
+                        let (bx, by) = e.view.window_to_buffer_coords(gtk::TextWindowType::Widget, pt.x() as i32, pt.y() as i32);
+                        if let Some(mut it) = e.view.iter_at_location(bx, by) {
+                            e.buffer.begin_user_action();
+                            e.buffer.insert(&mut it, &text);
+                            e.buffer.end_user_action();
+                            e.view.grab_focus();
+                            return true;
+                        }
+                    }
+                }
+            for path in paths {
                 if path.is_dir() {
                     wb.open_folder(&path);
                 } else {
