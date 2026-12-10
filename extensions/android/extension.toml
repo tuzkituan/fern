@@ -1,0 +1,51 @@
+name = "android"
+description = "Android: devices from adb, installing and launching the app, and its logs (logcat)"
+
+# Devices for native Android projects; Flutter projects use Flutter's list,
+# whose Android ids are adb serials too.
+[devices]
+activation = ["android/app/build.gradle*", "app/build.gradle*"]
+command = ["adb", "devices", "-l"]
+pattern = '^(?P<detail>(?P<id>\S+))\s+device\b.*?model:(?P<name>\S+)'
+
+[[command]]
+title = "Android: Install and Launch APK"
+activation = ["android/app/build.gradle*", "app/build.gradle*"]
+device = true
+run = '''
+apk=$(ls -t build/app/outputs/flutter-apk/*.apk app/build/outputs/apk/*/*.apk 2>/dev/null | head -n1)
+[ -n "$apk" ] || { echo "No APK found: build one first (flutter build apk, ./gradlew assembleDebug)"; exit 1; }
+pkg=$(grep -ohE 'applicationId *=? *"[^"]+"' android/app/build.gradle* app/build.gradle* 2>/dev/null | head -n1 | cut -d'"' -f2)
+echo "Installing $apk"
+adb -s "{device}" install -r "$apk" && [ -n "$pkg" ] && adb -s "{device}" shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null && echo "Launched $pkg"
+'''
+
+[[command]]
+title = "Android: Open APK Folder"
+activation = ["android/app/build.gradle*", "app/build.gradle*"]
+run = '''
+dir=$(dirname "$(ls -t build/app/outputs/flutter-apk/*.apk app/build/outputs/apk/*/*.apk 2>/dev/null | head -n1)")
+[ "$dir" != "." ] || { echo "No APK found: build one first"; exit 1; }
+xdg-open "$dir"
+'''
+
+[[log]]
+name = "Logcat"
+activation = ["android/app/build.gradle*", "app/build.gradle*"]
+device = true
+command = ["adb", "-s", "{device}", "logcat", "-v", "threadtime"]
+level_pattern = '^\S+ \S+\s+\d+\s+\d+ ([VDIWEF]) '
+levels = ["V", "D", "I", "W", "E", "F"]
+
+[[log]]
+name = "Logcat (this app)"
+activation = ["android/app/build.gradle*", "app/build.gradle*"]
+device = true
+command = ["sh", "-c", '''
+pkg=$(grep -ohE 'applicationId *=? *"[^"]+"' android/app/build.gradle* app/build.gradle* 2>/dev/null | head -n1 | cut -d'"' -f2)
+pid=$(adb -s "{device}" shell pidof -s "$pkg")
+[ -n "$pid" ] || { echo "$pkg is not running"; exit 1; }
+exec adb -s "{device}" logcat -v threadtime --pid="$pid"
+''']
+level_pattern = '^\S+ \S+\s+\d+\s+\d+ ([VDIWEF]) '
+levels = ["V", "D", "I", "W", "E", "F"]

@@ -17,6 +17,8 @@ pub struct Command {
 enum Item {
     File(String),
     Command(&'static str),
+    /// An extension's command, by title.
+    Extension(String),
     Line(i32, i32),
 }
 
@@ -66,6 +68,7 @@ pub fn show(
     initial: &str,
     files: Rc<Vec<String>>,
     commands: &'static [Command],
+    extension_commands: Vec<String>,
     callbacks: Callbacks,
 ) {
     let dialog = adw::Dialog::builder().content_width(640).content_height(440).build();
@@ -97,7 +100,7 @@ pub fn show(
             list.remove_all();
             let mut new_items = Vec::new();
             if let Some(q) = query.strip_prefix('>') {
-                let titles: Vec<&str> = commands.iter().map(|c| c.title).collect();
+                let titles: Vec<&str> = commands.iter().map(|c| c.title).chain(extension_commands.iter().map(String::as_str)).collect();
                 let q = q.trim().to_lowercase();
                 let picked: Vec<&str> = if q.is_empty() {
                     titles
@@ -119,9 +122,16 @@ pub fn show(
                     }
                 };
                 for title in picked {
-                    let c = commands.iter().find(|c| c.title == title).unwrap();
-                    list.append(&row_with_keys(c.title, "", None, &accel_label(c.action)));
-                    new_items.push(Item::Command(c.action));
+                    match commands.iter().find(|c| c.title == title) {
+                        Some(c) => {
+                            list.append(&row_with_keys(c.title, "", None, &accel_label(c.action)));
+                            new_items.push(Item::Command(c.action));
+                        }
+                        None => {
+                            list.append(&row(title, "", None));
+                            new_items.push(Item::Extension(title.to_string()));
+                        }
+                    }
                 }
             } else if let Some(q) = query.strip_prefix(':') {
                 let mut parts = q.split(':').map(|p| p.trim().parse::<i32>().ok());
@@ -175,6 +185,12 @@ pub fn show(
                     let window = window.clone();
                     glib::idle_add_local_once(move || {
                         let _ = WidgetExt::activate_action(&window, &format!("win.{action}"), None);
+                    });
+                }
+                Item::Extension(title) => {
+                    let window = window.clone();
+                    glib::idle_add_local_once(move || {
+                        let _ = WidgetExt::activate_action(&window, "win.extension-command", Some(&title.to_variant()));
                     });
                 }
                 Item::Line(l, c) => (callbacks.goto_line)(l, c),

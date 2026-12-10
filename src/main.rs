@@ -13,6 +13,7 @@ mod folding;
 mod git;
 mod intel;
 mod keymap;
+mod logs;
 mod lsp;
 mod tasks;
 mod markdown;

@@ -18,6 +18,10 @@ pub struct Extension {
     pub language_server: Vec<ServerSpec>,
     pub formatter: Vec<FormatterSpec>,
     pub runner: Vec<RunnerSpec>,
+    /// Devices for projects whose runner has none (native Android).
+    pub devices: Option<DeviceList>,
+    pub command: Vec<CommandSpec>,
+    pub log: Vec<LogSpec>,
     pub snippets: Vec<SnippetFile>,
     /// Where it was loaded from (None for a built-in).
     #[serde(skip)]
@@ -84,10 +88,39 @@ pub struct RunnerSpec {
     pub devices: Option<DeviceList>,
 }
 
-/// A command printing a JSON list of devices, and the fields to show.
+/// A palette command: a shell script run in a task terminal, with
+/// `{device}` and `{root}` filled in.
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct CommandSpec {
+    pub title: String,
+    pub activation: Vec<String>,
+    /// Asks for a device first when none is picked.
+    pub device: bool,
+    pub run: String,
+}
+
+/// A stream of log lines for the Logs panel (logcat).
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct LogSpec {
+    pub name: String,
+    pub activation: Vec<String>,
+    pub device: bool,
+    pub command: Vec<String>,
+    /// A regex whose first group is a line's level, one of `levels`
+    /// (lowest first), for the level filter and colors.
+    pub level_pattern: String,
+    pub levels: Vec<String>,
+}
+
+/// A command listing devices, and how to read its output: JSON fields, or
+/// a regex with `id`, `name` and `detail` groups over each line.
 #[derive(Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct DeviceList {
+    pub activation: Vec<String>,
+    pub pattern: String,
     pub command: Vec<String>,
     pub id: String,
     pub name: String,
@@ -116,6 +149,20 @@ fn json_text(v: &Value) -> String {
 
 /// Devices from a device command's output (text before the JSON is skipped).
 pub fn parse_devices(output: &str, spec: &DeviceList) -> Vec<Device> {
+    if !spec.pattern.is_empty() {
+        let Ok(re) = regex::Regex::new(&spec.pattern) else { return Vec::new() };
+        let group = |c: &regex::Captures, n: &str| c.name(n).map_or(String::new(), |m| m.as_str().replace('_', " "));
+        return output
+            .lines()
+            .filter_map(|l| re.captures(l))
+            .map(|c| {
+                let id = group(&c, "id");
+                let name = group(&c, "name");
+                Device { name: if name.is_empty() { id.clone() } else { name }, id, detail: group(&c, "detail") }
+            })
+            .filter(|d| !d.id.is_empty())
+            .collect();
+    }
     let start = output.find('[').unwrap_or(0);
     let Ok(Value::Array(list)) = serde_json::from_str::<Value>(&output[start..]) else { return Vec::new() };
     list.iter()
@@ -205,6 +252,7 @@ const BUILTIN: &[(&str, &[(&str, &str)])] = &[
     (include_str!("../extensions/eslint/extension.toml"), &[]),
     (include_str!("../extensions/prettier/extension.toml"), &[]),
     (include_str!("../extensions/biome/extension.toml"), &[]),
+    (include_str!("../extensions/android/extension.toml"), &[]),
 ];
 
 /// Parses VS Code snippet JSON: `{ name: { prefix, body, description } }`,
@@ -332,9 +380,10 @@ pub fn activated(spec: &ServerSpec, file: &Path, root: &Path) -> bool {
     spec.activation.iter().any(|a| {
         dirs.iter().any(|d| match a.split_once('#') {
             Some((f, dep)) => has_dependency(&d.join(f), dep),
-            None if a.contains('*') => std::fs::read_dir(d)
-                .map(|r| r.flatten().any(|e| glob_match(a, &e.file_name().to_string_lossy())))
-                .unwrap_or(false),
+            None if a.contains('*') => {
+                let (dir, name) = a.rsplit_once('/').map_or((d.clone(), a.as_str()), |(dir, n)| (d.join(dir), n));
+                std::fs::read_dir(dir).map(|r| r.flatten().any(|e| glob_match(name, &e.file_name().to_string_lossy()))).unwrap_or(false)
+            }
             None => d.join(a).exists(),
         })
     })
@@ -422,6 +471,27 @@ pub fn runner_for(exts: &[Extension], root: &Path) -> Option<RunnerSpec> {
         let as_server = ServerSpec { activation: r.activation.clone(), ..Default::default() };
         activated(&as_server, &root.join("_"), root)
     }).cloned()
+}
+
+fn active_in(activation: &[String], root: &Path) -> bool {
+    let spec = ServerSpec { activation: activation.to_vec(), ..Default::default() };
+    activated(&spec, &root.join("_"), root)
+}
+
+/// Where devices come from: the runner's list, else an extension's own.
+pub fn device_list_for(exts: &[Extension], root: &Path) -> Option<DeviceList> {
+    runner_for(exts, root)
+        .and_then(|r| r.devices)
+        .or_else(|| exts.iter().filter_map(|e| e.devices.clone()).find(|d| active_in(&d.activation, root)))
+}
+
+/// The palette commands extensions add for this project.
+pub fn commands_for(exts: &[Extension], root: &Path) -> Vec<CommandSpec> {
+    exts.iter().flat_map(|e| e.command.iter()).filter(|c| active_in(&c.activation, root)).cloned().collect()
+}
+
+pub fn logs_for(exts: &[Extension], root: &Path) -> Vec<LogSpec> {
+    exts.iter().flat_map(|e| e.log.iter()).filter(|l| active_in(&l.activation, root)).cloned().collect()
 }
 
 /// Every root marker the extensions know, for finding a project's folder.
@@ -567,6 +637,21 @@ mod tests {
         let spec = e.iter().find(|x| x.name == "dart").unwrap().language_server[0].line_labels.clone().unwrap();
         let params = serde_json::json!({"labels": [{"range": {"end": {"line": 13}}, "label": "MaterialApp"}]});
         assert_eq!(line_labels(&spec, &params), [(13, "// MaterialApp".to_string())]);
+    }
+
+    #[test]
+    fn android_devices_commands_and_logs() {
+        let e = exts();
+        let dir = std::env::temp_dir().join(format!("fern-android-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("android/app")).unwrap();
+        assert!(commands_for(&e, &dir).is_empty());
+        std::fs::write(dir.join("android/app/build.gradle.kts"), "").unwrap();
+        assert_eq!(commands_for(&e, &dir)[0].title, "Android: Install and Launch APK");
+        assert_eq!(logs_for(&e, &dir)[0].name, "Logcat");
+        let list = device_list_for(&e, &dir).unwrap();
+        let out = "List of devices attached\nemulator-5554          device product:sdk model:sdk_gphone16k_x86_64 device:emu64xa transport_id:1\nR5CT unauthorized usb:1-1 transport_id:2\n";
+        assert_eq!(parse_devices(out, &list), [Device { id: "emulator-5554".into(), name: "sdk gphone16k x86 64".into(), detail: "emulator-5554".into() }]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

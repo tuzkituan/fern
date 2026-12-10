@@ -75,6 +75,7 @@ pub const COMMANDS: &[Command] = &[
     Command { title: "Run: Reload (Flutter Hot Reload)", action: "run-reload" },
     Command { title: "Run: Restart (Flutter Hot Restart)", action: "run-restart" },
     Command { title: "Run: Select Device", action: "run-select-device" },
+    Command { title: "View: Show Logs", action: "show-logs" },
     Command { title: "Extensions: Open Extensions Folder", action: "open-extensions-folder" },
     Command { title: "Extensions: Show Extensions", action: "show-extensions" },
     Command { title: "Extensions: Reload Extensions", action: "reload-extensions" },
@@ -160,6 +161,12 @@ const CSS: &str = "
 .fern-tabbar, .fern-tabbar > revealer > box { background-color: var(--fern-bg); box-shadow: inset 0 -1px var(--fern-line); }
 .fern-diff-left { border-right: 1px solid var(--fern-line); }
 .fern-settings { background-color: var(--fern-bg); }
+.fern-logs { font-family: monospace; background: none; }
+.fern-log-line { padding: 0 8px; }
+.log-V, .log-D { opacity: 0.65; }
+.log-W { color: var(--warning-color); }
+.log-E, .log-F { color: var(--error-color); }
+.log-F { font-weight: bold; }
 .fern-badge { background-color: var(--accent-bg-color); color: var(--accent-fg-color); border-radius: 99px; font-size: 0.7em; font-weight: bold; min-width: 14px; padding: 0 3px; margin: 4px 6px; }
 .fern-crumbs { min-height: 22px; padding: 0 8px; border-bottom: 1px solid var(--fern-line); }
 .fern-crumb { min-height: 20px; padding: 0 4px; font-size: 0.85em; font-weight: normal; border-radius: 4px; }
@@ -269,6 +276,7 @@ pub struct Workbench {
     run_session: RefCell<Option<(crate::extensions::RunnerSpec, Rc<Cell<bool>>)>>,
     run_device: RefCell<Option<crate::extensions::Device>>,
     extensions_view: Rc<crate::extensions_view::ExtensionsView>,
+    logs: Rc<crate::logs::LogsPanel>,
     v_paned: gtk::Paned,
     h_paned: gtk::Paned,
     terminals: Rc<Terminals>,
@@ -529,11 +537,19 @@ impl Workbench {
         run_page.append(&run_bar);
         run_page.append(&run_holder);
         panel_stack.add_named(&run_page, Some("run"));
+        let logs_start: Rc<RefCell<Option<Box<dyn Fn(usize)>>>> = Rc::default();
+        let ls = logs_start.clone();
+        let logs = crate::logs::LogsPanel::new(move |i| {
+            if let Some(f) = &*ls.borrow() {
+                f(i);
+            }
+        });
+        panel_stack.add_named(&logs.widget, Some("logs"));
         let panel_header = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         panel_header.add_css_class("fern-panel-header");
         let mut panel_buttons = Vec::new();
         let mut group: Option<gtk::ToggleButton> = None;
-        for (name, label) in [("terminal", "Terminal"), ("problems", "Problems"), ("references", "References"), ("run", "Run")] {
+        for (name, label) in [("terminal", "Terminal"), ("problems", "Problems"), ("references", "References"), ("run", "Run"), ("logs", "Logs")] {
             let b = gtk::ToggleButton::builder().label(label).build();
             b.add_css_class("flat");
             b.set_group(group.as_ref());
@@ -655,6 +671,7 @@ impl Workbench {
             run_session: RefCell::default(),
             run_device: RefCell::default(),
             extensions_view: extensions_view.clone(),
+            logs: logs.clone(),
             v_paned,
             h_paned,
             terminals,
@@ -781,6 +798,12 @@ impl Workbench {
         wb.apply_settings();
         wb.show_sidebar_page("explorer");
         wb.update_status();
+        let w = Rc::downgrade(&wb);
+        logs_start.replace(Some(Box::new(move |i| {
+            if let Some(wb) = w.upgrade() {
+                wb.start_log(i);
+            }
+        })));
         wb.extensions_changed();
         for e in extension_errors {
             wb.toast(&format!("Extension not loaded: {e}"));
@@ -895,6 +918,14 @@ impl Workbench {
             }
         });
         self.window.add_action(&install);
+        let ext_cmd = gio::SimpleAction::new("extension-command", Some(glib::VariantTy::STRING));
+        let w = Rc::downgrade(self);
+        ext_cmd.connect_activate(move |_, v| {
+            if let (Some(wb), Some(title)) = (w.upgrade(), v.and_then(|v| v.get::<String>())) {
+                wb.run_extension_command(&title);
+            }
+        });
+        self.window.add_action(&ext_cmd);
         let w = Rc::downgrade(self);
         let w2 = Rc::downgrade(self);
         let w3 = Rc::downgrade(self);
@@ -1059,6 +1090,7 @@ impl Workbench {
             "stop-app" => self.run_stop(),
             "run-reload" | "run-restart" => self.run_reload(name == "run-restart"),
             "run-select-device" => self.select_device(None),
+            "show-logs" => self.show_panel_page("logs"),
             "open-extensions-folder" => {
                 let dir = crate::extensions::user_dir();
                 let _ = std::fs::create_dir_all(&dir);
@@ -2534,11 +2566,11 @@ impl Workbench {
             }),
         };
         if let Some(files) = self.files.borrow().clone() {
-            palette::show(&self.window, prefix, files, COMMANDS, callbacks);
+            palette::show(&self.window, prefix, files, COMMANDS, self.extension_command_titles(), callbacks);
             return;
         }
         let Some(root) = self.workspace.borrow().clone() else {
-            palette::show(&self.window, prefix, Rc::default(), COMMANDS, callbacks);
+            palette::show(&self.window, prefix, Rc::default(), COMMANDS, self.extension_command_titles(), callbacks);
             return;
         };
         let w = Rc::downgrade(self);
@@ -2549,7 +2581,7 @@ impl Workbench {
             let Some(wb) = w.upgrade() else { return };
             let files = Rc::new(files);
             wb.files.replace(Some(files.clone()));
-            palette::show(&wb.window, &prefix, files, COMMANDS, callbacks);
+            palette::show(&wb.window, &prefix, files, COMMANDS, wb.extension_command_titles(), callbacks);
         });
     }
 
@@ -3454,8 +3486,78 @@ impl Workbench {
         crate::extensions::runner_for(&self.active_extensions(), &root).map(|r| (r, root))
     }
 
+    /// The open folder's device list, from the extensions.
+    fn device_list(&self) -> Option<(crate::extensions::DeviceList, PathBuf)> {
+        let root = self.workspace.borrow().clone()?;
+        crate::extensions::device_list_for(&self.active_extensions(), &root).map(|d| (d, root))
+    }
+
+    fn extension_command_titles(&self) -> Vec<String> {
+        let Some(root) = self.workspace.borrow().clone() else { return Vec::new() };
+        crate::extensions::commands_for(&self.active_extensions(), &root).into_iter().map(|c| c.title).collect()
+    }
+
+    /// Runs `then` with the picked device's id, asking for one if needed.
+    fn with_device(self: &Rc<Self>, then: impl FnOnce(&Rc<Self>, String) + 'static) {
+        if let Some(d) = self.run_device.borrow().clone() {
+            then(self, d.id);
+            return;
+        }
+        self.select_device(Some(Box::new(move |wb| {
+            if let Some(d) = wb.run_device.borrow().clone() {
+                then(wb, d.id);
+            }
+        })));
+    }
+
+    /// An extension's palette command, run as a task.
+    fn run_extension_command(self: &Rc<Self>, title: &str) {
+        let Some(root) = self.workspace.borrow().clone() else { return };
+        let Some(cmd) = crate::extensions::commands_for(&self.active_extensions(), &root).into_iter().find(|c| c.title == title) else { return };
+        let needs_device = cmd.device;
+        let go = move |wb: &Rc<Self>, device: String| {
+            let script = cmd.run.replace("{device}", &device).replace("{root}", &root.to_string_lossy());
+            let w = Rc::downgrade(wb);
+            let title = cmd.title.clone();
+            wb.terminals.run_task(&cmd.title, &script, &root, move |ok, _| {
+                if let (false, Some(wb)) = (ok, w.upgrade()) {
+                    wb.toast(&format!("{title} failed: see its terminal"));
+                }
+            });
+            wb.show_panel_page("terminal");
+        };
+        if needs_device {
+            self.with_device(go);
+        } else {
+            go(self, String::new());
+        }
+    }
+
+    /// Starts the Logs panel's stream `index`.
+    fn start_log(self: &Rc<Self>, index: usize) {
+        let (Some(spec), Some(root)) = (self.logs.spec(index), self.workspace.borrow().clone()) else {
+            self.toast("No logs for this folder");
+            return;
+        };
+        let needs_device = spec.device;
+        let go = move |wb: &Rc<Self>, device: String| {
+            let argv: Vec<String> = spec.command.iter().map(|a| a.replace("{device}", &device).replace("{root}", &root.to_string_lossy())).collect();
+            let on = wb.run_device.borrow().as_ref().filter(|_| spec.device).map(|d| format!(" · {}", d.name)).unwrap_or_default();
+            wb.logs.start(&spec, &argv, &root, &format!("{}{on}", spec.name));
+            wb.show_panel_page("logs");
+        };
+        if needs_device {
+            self.with_device(go);
+        } else {
+            go(self, String::new());
+        }
+    }
+
     fn update_device_button(&self) {
-        let shown = self.runner().is_some_and(|(r, _)| r.devices.is_some());
+        if let Some(root) = self.workspace.borrow().clone() {
+            self.logs.set_sources(crate::extensions::logs_for(&self.active_extensions(), &root));
+        }
+        let shown = self.device_list().is_some();
         self.status.device.set_visible(shown);
         let label = self.run_device.borrow().as_ref().map_or("No Device".to_string(), |d| d.name.clone());
         self.status.device.set_label(&format!("📱 {label}"));
@@ -3463,12 +3565,8 @@ impl Workbench {
 
     /// Picks a device from the runner's device list (`then` runs after).
     fn select_device(self: &Rc<Self>, then: Option<Box<dyn FnOnce(&Rc<Self>)>>) {
-        let Some((runner, root)) = self.runner() else {
-            self.toast("This folder has nothing to run");
-            return;
-        };
-        let Some(list) = runner.devices.clone() else {
-            self.toast(&format!("{} has no devices to pick", runner.name));
+        let Some((list, root)) = self.device_list() else {
+            self.toast("No extension has devices for this folder");
             return;
         };
         self.status.message.set_text("Finding devices…");
