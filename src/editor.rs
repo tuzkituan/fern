@@ -46,6 +46,8 @@ pub struct Editor {
     colors: crate::colors::ColorGutter,
     colors_on: Cell<bool>,
     pub breakpoints: crate::debug::BreakpointGutter,
+    /// The Ctrl+hover link on show, as char offsets.
+    link: Cell<Option<(i32, i32)>>,
 }
 
 impl std::ops::Deref for Editor {
@@ -129,6 +131,7 @@ impl Editor {
             colors: crate::colors::ColorGutter::default(),
             colors_on: Cell::new(true),
             breakpoints: crate::debug::BreakpointGutter::default(),
+            link: Cell::new(None),
         });
         editor.find.connect(&editor);
 
@@ -170,6 +173,8 @@ impl Editor {
                 e.schedule_structure();
             }
         });
+
+        editor.setup_ctrl_links();
 
         // Multi-cursor typing and auto-closing see keys before the text view.
         let keys = gtk::EventControllerKey::new();
@@ -375,6 +380,109 @@ impl Editor {
             }
             crate::intel::update_sticky(&e);
         });
+    }
+
+    /// Holding Ctrl over a symbol underlines it and shows a hand, as in
+    /// VS Code: Ctrl+click goes to its definition (handled by the window).
+    fn setup_ctrl_links(self: &Rc<Self>) {
+        let pointer: Rc<Cell<Option<(f64, f64)>>> = Rc::default();
+        // Ctrl as its own key presses say: motion events GTK makes after a
+        // redraw do not always carry the modifiers.
+        let ctrl_down: Rc<Cell<bool>> = Rc::default();
+        let motion = gtk::EventControllerMotion::new();
+        let (weak, p, c) = (Rc::downgrade(self), pointer.clone(), ctrl_down.clone());
+        motion.connect_motion(move |m, x, y| {
+            p.set(Some((x, y)));
+            if let Some(e) = weak.upgrade() {
+                let ctrl = c.get() || m.current_event_state().contains(gtk::gdk::ModifierType::CONTROL_MASK);
+                e.show_link(if ctrl { Some((x, y)) } else { None });
+            }
+        });
+        // Leaving for the hover popup keeps the link while Ctrl is held.
+        let (weak, p, c) = (Rc::downgrade(self), pointer.clone(), ctrl_down.clone());
+        motion.connect_leave(move |_| {
+            p.set(None);
+            if !c.get()
+                && let Some(e) = weak.upgrade()
+            {
+                e.show_link(None);
+            }
+        });
+        self.view.add_controller(motion);
+        // Capture: the text view consumes plain modifier presses.
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let is_ctrl = |k: gtk::gdk::Key| matches!(k, gtk::gdk::Key::Control_L | gtk::gdk::Key::Control_R);
+        let (weak, p, c) = (Rc::downgrade(self), pointer.clone(), ctrl_down.clone());
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if is_ctrl(key) {
+                c.set(true);
+                if let Some(e) = weak.upgrade() {
+                    e.show_link(p.get());
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        let (weak, c) = (Rc::downgrade(self), ctrl_down.clone());
+        keys.connect_key_released(move |_, key, _, _| {
+            if is_ctrl(key) {
+                c.set(false);
+                if let Some(e) = weak.upgrade() {
+                    e.show_link(None);
+                }
+            }
+        });
+        // Ctrl let go elsewhere (after Ctrl+Tab, say) must not leave it on.
+        let (weak, c) = (Rc::downgrade(self), ctrl_down);
+        let focus = gtk::EventControllerFocus::new();
+        focus.connect_leave(move |_| {
+            c.set(false);
+            if let Some(e) = weak.upgrade() {
+                e.show_link(None);
+            }
+        });
+        self.view.add_controller(keys);
+        self.view.add_controller(focus);
+    }
+
+    /// Underlines the symbol at widget point `at` (None clears it).
+    fn show_link(&self, at: Option<(f64, f64)>) {
+        if at.is_none() && self.link.get().is_none() {
+            return;
+        }
+        let Some(tag) = self.buffer.tag_table().lookup("fern-link") else { return };
+        let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+        let range = at.filter(|_| self.lsp_link().is_some()).and_then(|(x, y)| {
+            let (bx, by) = self.view.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
+            let it = self.view.iter_at_location(bx, by)?;
+            if !word(it.char()) {
+                return None;
+            }
+            let (mut start, mut end) = (it, it);
+            while start.backward_char() {
+                if !word(start.char()) {
+                    start.forward_char();
+                    break;
+                }
+            }
+            while word(end.char()) && end.forward_char() {}
+            Some((start, end))
+        });
+        // Only a change touches the buffer: each one redraws the view.
+        let offsets = range.map(|(a, b)| (a.offset(), b.offset()));
+        if offsets == self.link.get() {
+            return;
+        }
+        if let Some((a, b)) = self.link.replace(offsets) {
+            self.buffer.remove_tag(&tag, &self.buffer.iter_at_offset(a), &self.buffer.iter_at_offset(b));
+        }
+        match range {
+            Some((start, end)) => {
+                self.buffer.apply_tag(&tag, &start, &end);
+                self.view.set_cursor_from_name(Some("pointer"));
+            }
+            None => self.view.set_cursor_from_name(Some("text")),
+        }
     }
 
     /// Marks the line the debugger stopped at (None clears it).

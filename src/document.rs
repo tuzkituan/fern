@@ -51,6 +51,9 @@ impl Document {
                 .build();
             buffer.tag_table().add(&tag);
         }
+        // Ctrl+hover link (editor.rs show_link).
+        let blue = gtk::gdk::RGBA::new(0.38, 0.63, 0.92, 1.0);
+        buffer.tag_table().add(&gtk::TextTag::builder().name("fern-link").underline(pango::Underline::Single).foreground_rgba(&blue).underline_rgba(&blue).build());
         let brackets = Rc::new(BracketColors::new(&buffer));
         let doc = Rc::new(Document {
             buffer,
