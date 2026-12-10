@@ -126,7 +126,7 @@ pub struct SearchPanel {
 
 impl SearchPanel {
     pub fn new() -> Rc<SearchPanel> {
-        let title = gtk::Label::builder().label("SEARCH").xalign(0.0).hexpand(true).build();
+        let title = gtk::Label::builder().label("SEARCH").xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build();
         title.add_css_class("heading");
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         header.add_css_class("fern-sidebar-header");

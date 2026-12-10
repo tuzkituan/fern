@@ -322,7 +322,7 @@ pub struct ScmPanel {
 
 impl ScmPanel {
     pub fn new() -> Rc<ScmPanel> {
-        let title = gtk::Label::builder().label("SOURCE CONTROL").xalign(0.0).hexpand(true).build();
+        let title = gtk::Label::builder().label("SOURCE CONTROL").xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build();
         title.add_css_class("heading");
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         header.add_css_class("fern-sidebar-header");
@@ -408,6 +408,8 @@ impl ScmPanel {
         none.add_css_class("compact");
 
         let stack = gtk::Stack::new();
+        // Only the page on show sets the width.
+        stack.set_hhomogeneous(false);
         stack.add_named(&none, Some("none"));
         stack.add_named(&empty, Some("empty"));
         stack.add_named(&repo, Some("repo"));
@@ -699,7 +701,7 @@ impl ScmPanel {
         let hbox = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         hbox.set_margin_start(6);
         hbox.append(&gtk::Image::from_gicon(&crate::explorer::icon_for(p)));
-        let n = gtk::Label::builder().label(&name).xalign(0.0).build();
+        let n = gtk::Label::builder().label(&name).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::Middle).tooltip_text(&c.path).build();
         if c.status == 'D' {
             n.add_css_class("fern-strike");
         }

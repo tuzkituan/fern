@@ -355,6 +355,8 @@ impl Workbench {
         let search = SearchPanel::new();
         let scm = ScmPanel::new();
         let sidebar_stack = gtk::Stack::new();
+        // Only the page on show limits how narrow the sidebar can get.
+        sidebar_stack.set_hhomogeneous(false);
         let sections = crate::outline::Sections::new(explorer.widget.upcast_ref());
         sidebar_stack.add_named(&sections.widget, Some("explorer"));
         sidebar_stack.add_named(&search.widget, Some("search"));
