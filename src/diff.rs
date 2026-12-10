@@ -153,7 +153,12 @@ pub struct DiffView {
 
 impl DiffView {
     pub fn new(path: &Path, staged: bool, old: &str, new: &str, labels: (&str, &str), on_open: impl Fn() + 'static) -> Rc<DiffView> {
-        let (lt, lk, rt, rk) = align(old, new);
+        let (lt, mut lk, rt, mut rk) = align(old, new);
+        // A new or deleted file: show just that side, untinted, as VS Code does.
+        let (only_new, only_old) = (old.is_empty() && !new.is_empty(), new.is_empty() && !old.is_empty());
+        if only_new || only_old {
+            lk.iter_mut().chain(rk.iter_mut()).for_each(|k| *k = Side::Same);
+        }
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
         let lang = sourceview5::LanguageManager::default().guess_language(name.as_deref(), None::<&str>);
 
@@ -182,6 +187,22 @@ impl DiffView {
                 }
             }
             let view = sourceview5::View::with_buffer(&buffer);
+            // Line numbers of the real file: filler lines get none.
+            let numbers = LineNumbers::new();
+            let mut n = 0;
+            numbers.set_numbers(
+                kinds
+                    .iter()
+                    .map(|k| match k {
+                        Side::Filler => None,
+                        _ => {
+                            n += 1;
+                            Some(n)
+                        }
+                    })
+                    .collect(),
+            );
+            sourceview5::prelude::ViewExt::gutter(&view, gtk::TextWindowType::Left).insert(&numbers, 0);
             view.set_editable(false);
             view.set_monospace(true);
             view.set_left_margin(8);
@@ -204,8 +225,12 @@ impl DiffView {
             l.add_css_class("dim-label");
             l
         };
-        captions.append(&caption(labels.0));
-        captions.append(&caption(labels.1));
+        if !only_new {
+            captions.append(&caption(labels.0));
+        }
+        if !only_old {
+            captions.append(&caption(labels.1));
+        }
         header.append(&captions);
         let open = gtk::Button::builder().icon_name("document-open-symbolic").tooltip_text("Open File").build();
         open.add_css_class("flat");
@@ -216,6 +241,8 @@ impl DiffView {
         sides.set_homogeneous(true);
         sides.append(&ls);
         sides.append(&rs);
+        ls.set_visible(!only_new);
+        rs.set_visible(!only_old);
         ls.add_css_class("fern-diff-left");
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -291,6 +318,64 @@ mod imp {
             };
             snapshot.append_color(&gdk::RGBA::parse(color).unwrap(), &rect);
         }
+    }
+}
+
+mod numbers_imp {
+    use super::*;
+    use std::cell::Cell;
+
+    #[derive(Default)]
+    pub struct LineNumbers {
+        pub numbers: RefCell<Vec<Option<u32>>>,
+        pub width: Cell<i32>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for LineNumbers {
+        const NAME: &'static str = "FernLineNumbers";
+        type Type = super::LineNumbers;
+        type ParentType = sourceview5::GutterRenderer;
+    }
+
+    impl ObjectImpl for LineNumbers {}
+    impl WidgetImpl for LineNumbers {}
+
+    impl GutterRendererImpl for LineNumbers {
+        fn snapshot_line(&self, snapshot: &gtk::Snapshot, lines: &sourceview5::GutterLines, line: u32) {
+            let Some(Some(n)) = self.numbers.borrow().get(line as usize).copied() else { return };
+            let obj = self.obj();
+            let layout = obj.create_pango_layout(Some(&n.to_string()));
+            let (w, h) = layout.pixel_size();
+            let (y, lh) = lines.line_yrange(line, sourceview5::GutterRendererAlignmentMode::Cell);
+            let mut color = obj.color();
+            color.set_alpha(0.5);
+            snapshot.save();
+            snapshot.translate(&graphene::Point::new((self.width.get() - w - 10) as f32, (y + (lh - h) / 2) as f32));
+            snapshot.append_layout(&layout, &color);
+            snapshot.restore();
+        }
+    }
+}
+
+glib::wrapper! {
+    pub struct LineNumbers(ObjectSubclass<numbers_imp::LineNumbers>)
+        @extends sourceview5::GutterRenderer, gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl LineNumbers {
+    pub fn new() -> Self {
+        glib::Object::new()
+    }
+
+    pub fn set_numbers(&self, numbers: Vec<Option<u32>>) {
+        let digits = numbers.iter().flatten().max().map_or(1, |m| m.to_string().len()).max(2);
+        let (w, _) = self.create_pango_layout(Some(&"9".repeat(digits))).pixel_size();
+        self.imp().width.set(w + 20);
+        self.set_size_request(w + 20, -1);
+        self.imp().numbers.replace(numbers);
+        self.queue_draw();
     }
 }
 
