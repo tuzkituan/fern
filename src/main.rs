@@ -7,6 +7,7 @@ mod editing;
 mod editor;
 mod editor_git;
 mod explorer;
+mod extensions;
 mod folding;
 mod git;
 mod intel;
@@ -47,7 +48,82 @@ fn workbench(app: &adw::Application, restore: bool) -> Rc<Workbench> {
     wb
 }
 
+/// Runs a login shell and returns its environment (NUL-separated pairs).
+fn read_shell_env() -> Option<String> {
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let out = std::process::Command::new(&shell)
+            .args(["-i", "-l", "-c", "printf '\\n__FERN_ENV__'; env -0"])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output();
+        let _ = tx.send(out);
+    });
+    let out = rx.recv_timeout(std::time::Duration::from_secs(4)).ok()?.ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.split_once("__FERN_ENV__").map(|(_, env)| env.to_string())
+}
+
+/// Started from the app grid, Fern does not get what your shell's startup
+/// files add (PATH to flutter, bun, node…). It takes the environment of a
+/// login shell, as VS Code does: from a cache made on the last launch, so
+/// startup does not wait for the shell; the cache is refreshed in the
+/// background for next time. Only the first launch waits.
+fn import_shell_env() {
+    if std::env::var_os("TERM").is_some() || std::env::var_os("FERN_SHELL_ENV").is_some() {
+        return;
+    }
+    let cache = glib::user_cache_dir().join("fern").join("shell-env");
+    let cached = std::fs::read_to_string(&cache).ok();
+    let was_cached = cached.is_some();
+    let env = cached.or_else(|| {
+        let fresh = read_shell_env();
+        if let Some(f) = &fresh {
+            write_private(&cache, f);
+        }
+        fresh
+    });
+    let Some(env) = env else { return };
+    const SKIP: [&str; 6] = ["TERM", "SHLVL", "PWD", "OLDPWD", "_", "PS1"];
+    for pair in env.split('\0') {
+        let Some((key, value)) = pair.split_once('=') else { continue };
+        if key.is_empty() || SKIP.contains(&key) {
+            continue;
+        }
+        if key == "PATH" || std::env::var_os(key).is_none() {
+            // SAFETY: first thing in main; the only other thread (the shell
+            // reader) is done or only waits on its child.
+            unsafe { std::env::set_var(key, value) };
+        }
+    }
+    // Children (terminals, servers) already have it: do not read it again.
+    unsafe { std::env::set_var("FERN_SHELL_ENV", "1") };
+    // Refresh the cache for the next launch; this thread never touches the
+    // environment.
+    if was_cached {
+        std::thread::spawn(move || {
+            if let Some(fresh) = read_shell_env() {
+                write_private(&cache, &fresh);
+            }
+        });
+    }
+}
+
+/// Writes a file only you can read: a shell's environment may hold tokens.
+fn write_private(path: &std::path::Path, text: &str) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path) {
+        let _ = f.write_all(text.as_bytes());
+    }
+}
+
 fn main() -> glib::ExitCode {
+    import_shell_env();
     let app = adw::Application::builder()
         .application_id(APP_ID)
         .flags(if std::env::var_os("FERN_NON_UNIQUE").is_some() {

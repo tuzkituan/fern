@@ -5,7 +5,7 @@ use crate::keymap::{self, BINDINGS, When};
 use crate::palette::Command;
 use crate::settings::Settings;
 use adw::prelude::*;
-use gtk::{glib, pango};
+use gtk::pango;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -28,8 +28,23 @@ const THEMES: [(&str, &str); 3] = [("system", "Follow System"), ("light", "Light
 const WHITESPACE: [(&str, &str); 3] = [("none", "None"), ("trailing", "Trailing"), ("all", "All")];
 const AUTO_SAVE: [(&str, &str); 3] = [("off", "Off"), ("after_delay", "After Delay"), ("focus_change", "On Focus Change")];
 
+/// A language server as the Settings page lists it.
+pub struct ServerInfo {
+    pub name: String,
+    pub languages: String,
+    pub extension: String,
+    pub found: bool,
+    pub install: String,
+}
+
 impl SettingsPage {
-    pub fn new(s: &Settings, commands: &'static [Command], change: impl Fn(Change) + 'static, open_toml: impl Fn() + 'static) -> Rc<SettingsPage> {
+    pub fn new(
+        s: &Settings,
+        commands: &'static [Command],
+        servers: Vec<ServerInfo>,
+        change: impl Fn(Change) + 'static,
+        open_toml: impl Fn() + 'static,
+    ) -> Rc<SettingsPage> {
         let change: Rc<dyn Fn(Change)> = Rc::new(change);
         let index = Rc::new(Searchable { rows: RefCell::default(), groups: RefCell::default() });
 
@@ -187,6 +202,7 @@ impl SettingsPage {
         switch(&g, "Indent Guides", "Vertical lines at each indentation level", s.indent_guides, |s, v| s.indent_guides = v);
         switch(&g, "Sticky Scroll", "Keep the enclosing scopes visible at the top", s.sticky_scroll, |s, v| s.sticky_scroll = v);
         switch(&g, "Inlay Hints", "Show types and parameter names from the language server", s.inlay_hints, |s, v| s.inlay_hints = v);
+        switch(&g, "Closing Labels", "Show which widget a closing bracket ends, in Dart", s.closing_labels, |s, v| s.closing_labels = v);
         switch(&g, "Inline Blame", "Show who last changed the current line", s.inline_blame, |s, v| s.inline_blame = v);
         switch(&g, "Preview Tabs", "A single click opens a tab the next one replaces", s.preview_tabs, |s, v| s.preview_tabs = v);
         combo(&g, "Render Whitespace", "Draw spaces and tabs", &WHITESPACE, &s.render_whitespace, |s, v| s.render_whitespace = v);
@@ -208,25 +224,41 @@ impl SettingsPage {
         entry(&g, "Shell", "empty uses $SHELL", &s.terminal_shell, |s, v| s.terminal_shell = v);
         spin(&g, "Scrollback", "Lines kept in each terminal", s.terminal_scrollback, (100.0, 1_000_000.0, 1000.0), |s, v| s.terminal_scrollback = v);
 
-        let g = group("Language Servers", Some("Command per LSP language id. A server starts when its program is on PATH; edits apply to newly opened files."));
-        for (lang, cmd) in &s.lsp {
-            let found = cmd.first().is_some_and(|p| glib::find_program_in_path(p).is_some());
-            let row = adw::EntryRow::builder().title(lang.as_str()).text(cmd.join(" ")).show_apply_button(true).build();
-            let icon = gtk::Image::from_icon_name(if found { "object-select-symbolic" } else { "dialog-warning-symbolic" });
-            icon.set_tooltip_text(Some(if found { "Found on PATH" } else { "Not found on PATH" }));
-            icon.add_css_class(if found { "success" } else { "warning" });
-            row.add_suffix(&icon);
-            let c = change.clone();
-            let lang = lang.clone();
-            row.connect_apply(move |r| {
-                let v: Vec<String> = r.text().split_whitespace().map(String::from).collect();
-                let lang = lang.clone();
-                c(Box::new(move |s| {
-                    s.lsp.insert(lang, v);
-                }));
-            });
-            add(&g, row.upcast_ref(), "language server", "");
+        let g = group(
+            "Language Servers",
+            Some("From extensions; a project's own copy in node_modules wins. To use another command for a language, set it under [lsp] in settings.toml."),
+        );
+        for server in servers {
+            let row = adw::ActionRow::builder().title(&server.name).subtitle(format!("{} · {}", server.languages, server.extension)).build();
+            if server.found {
+                let icon = gtk::Image::from_icon_name("object-select-symbolic");
+                icon.set_tooltip_text(Some("Installed"));
+                icon.add_css_class("success");
+                row.add_suffix(&icon);
+            } else if !server.install.is_empty() {
+                let b = gtk::Button::builder()
+                    .label("Install")
+                    .valign(gtk::Align::Center)
+                    .tooltip_text(&server.install)
+                    .action_name("win.install-server")
+                    .action_target(&server.name.to_variant())
+                    .build();
+                row.add_suffix(&b);
+            } else {
+                let icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
+                icon.set_tooltip_text(Some("Not found on PATH"));
+                icon.add_css_class("warning");
+                row.add_suffix(&icon);
+            }
+            add(&g, row.upcast_ref(), &server.name, "language server");
         }
+        let folder = gtk::Button::builder()
+            .label("Open Extensions Folder")
+            .halign(gtk::Align::Start)
+            .margin_top(12)
+            .action_name("win.open-extensions-folder")
+            .build();
+        g.add(&folder);
 
         let clamp = adw::Clamp::builder().maximum_size(760).child(&content).build();
         let settings_scroll = gtk::ScrolledWindow::builder().child(&clamp).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();

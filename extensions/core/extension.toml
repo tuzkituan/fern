@@ -1,0 +1,27 @@
+# Language servers for Rust, Python, C/C++ and Go.
+name = "core"
+
+[[language_server]]
+name = "rust-analyzer"
+languages = ["rust"]
+command = ["rust-analyzer"]
+root_markers = ["Cargo.toml"]
+
+[[language_server]]
+name = "pyright"
+languages = ["python"]
+command = ["pyright-langserver", "--stdio"]
+root_markers = ["pyproject.toml", "setup.py"]
+install = "bun add -g pyright"
+
+[[language_server]]
+name = "clangd"
+languages = ["c", "cpp"]
+command = ["clangd"]
+root_markers = ["compile_commands.json", "CMakeLists.txt"]
+
+[[language_server]]
+name = "gopls"
+languages = ["go"]
+command = ["gopls"]
+root_markers = ["go.mod"]

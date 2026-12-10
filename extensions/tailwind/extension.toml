@@ -1,0 +1,17 @@
+# Tailwind CSS class completion and hover, beside the language's own server.
+name = "tailwind"
+
+[[language_server]]
+name = "tailwind"
+primary = false
+languages = ["html", "css", "scss", "javascript", "typescript", "javascriptreact", "typescriptreact", "astro"]
+command = ["tailwindcss-language-server", "--stdio"]
+local = ["node_modules/.bin/tailwindcss-language-server"]
+install = "bun add -g @tailwindcss/language-server"
+# Only in projects that use Tailwind.
+activation = ["tailwind.config.*", "package.json#tailwindcss"]
+
+[language_server.settings.tailwindCSS]
+emmetCompletions = false
+validate = true
+classAttributes = ["class", "className", "ngClass", "class:list"]

@@ -70,6 +70,7 @@ pub const COMMANDS: &[Command] = &[
     Command { title: "Quick Fix", action: "quick-fix" },
     Command { title: "Trigger Parameter Hints", action: "signature-help" },
     Command { title: "View: Split Editor", action: "split-editor" },
+    Command { title: "Extensions: Open Extensions Folder", action: "open-extensions-folder" },
     Command { title: "Markdown: Open Preview", action: "markdown-preview" },
     Command { title: "Markdown: Open Preview to the Side", action: "markdown-preview-side" },
     Command { title: "View: Toggle Zen Mode", action: "zen-mode" },
@@ -261,6 +262,9 @@ pub struct Workbench {
     status: StatusBar,
     settings: RefCell<Settings>,
     lsp: Rc<Lsp>,
+    extensions: RefCell<Vec<crate::extensions::Extension>>,
+    /// Missing servers already offered for install this session.
+    install_offered: RefCell<std::collections::HashSet<String>>,
     workspace: RefCell<Option<PathBuf>>,
     files: RefCell<Option<Rc<Vec<String>>>>,
     untitled: Cell<u32>,
@@ -297,6 +301,8 @@ impl Workbench {
         gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
 
         let (settings, settings_error) = Settings::load();
+        let (extensions, extension_errors) = crate::extensions::load();
+        crate::extensions::use_snippets(&extensions);
 
         // ---- header bar ----
         let title = adw::WindowTitle::new("Fern", "");
@@ -606,6 +612,8 @@ impl Workbench {
             status,
             settings: RefCell::new(settings),
             lsp: Lsp::new(),
+            extensions: RefCell::new(extensions),
+            install_offered: RefCell::default(),
             workspace: RefCell::default(),
             files: RefCell::default(),
             untitled: Cell::new(0),
@@ -721,6 +729,9 @@ impl Workbench {
         wb.apply_settings();
         wb.show_sidebar_page("explorer");
         wb.update_status();
+        for e in extension_errors {
+            wb.toast(&format!("Extension not loaded: {e}"));
+        }
         if let Some(e) = settings_error {
             wb.toast(&format!("Settings file has an error, using defaults: {e}"));
         }
@@ -818,6 +829,15 @@ impl Workbench {
             });
             self.window.add_action(&action);
         }
+        // Install button on a "server not installed" toast or in Settings.
+        let install = gio::SimpleAction::new("install-server", Some(glib::VariantTy::STRING));
+        let w = Rc::downgrade(self);
+        install.connect_activate(move |_, v| {
+            if let (Some(wb), Some(name)) = (w.upgrade(), v.and_then(|v| v.get::<String>())) {
+                wb.install_server(&name);
+            }
+        });
+        self.window.add_action(&install);
         let w = Rc::downgrade(self);
         let w2 = Rc::downgrade(self);
         let w3 = Rc::downgrade(self);
@@ -978,6 +998,11 @@ impl Workbench {
             "find-references" => self.find_references(),
             "workspace-symbols" => self.workspace_symbols(),
             "split-editor" => self.split_editor(),
+            "open-extensions-folder" => {
+                let dir = crate::extensions::user_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                gtk::FileLauncher::new(Some(&gio::File::for_path(&dir))).launch(Some(&self.window), gio::Cancellable::NONE, |_| {});
+            }
             "git-sync" => self.scm.run_action("sync"),
             "git-stash" => self.scm.run_action("stash"),
             "git-stash-untracked" => self.scm.run_action("stash-untracked"),
@@ -1248,6 +1273,12 @@ impl Workbench {
         *self.lsp.on_apply_edit.borrow_mut() = Some(Box::new(move |edit, utf8| {
             w2.upgrade().is_some_and(|wb| wb.apply_workspace_edit(edit, utf8) > 0)
         }));
+        let w3 = Rc::downgrade(self);
+        *self.lsp.on_notification.borrow_mut() = Some(Box::new(move |_server, method, params| {
+            if let Some(wb) = w3.upgrade() {
+                wb.lsp_notification(method, params);
+            }
+        }));
         *self.lsp.on_status.borrow_mut() = Some(Box::new(move |text| {
             if let Some(wb) = w.upgrade() {
                 wb.status.lsp.set_text(&text);
@@ -1397,6 +1428,7 @@ impl Workbench {
                 let p = SettingsPage::new(
                     &self.settings.borrow(),
                     COMMANDS,
+                    self.server_infos(),
                     move |change| {
                         if let Some(wb) = w.upgrade() {
                             wb.change_setting(change);
@@ -2441,17 +2473,123 @@ impl Workbench {
 
     // ---- language servers ----
 
+    /// Starts (or reuses) the servers the extensions name for the file's
+    /// language: the primary one, then the ones beside it.
     fn attach_lsp(self: &Rc<Self>, editor: &Rc<Editor>) {
         let Some(source_id) = editor.source_language_id() else { return };
         let Some(path) = editor.path.borrow().clone() else { return };
         let lang = lsp::language_id(&source_id).to_string();
-        let Some(cmd) = self.settings.borrow().lsp.get(&lang).cloned() else { return };
         let root = self.project_root(&path);
-        if let Some(client) = self.lsp.client(&cmd, &root) {
-            editor.attach_lsp(client, &lang);
-            let uri = lsp::uri_for(&path);
-            if let Some(d) = self.lsp.diagnostics.borrow().get(&uri) {
-                editor.set_diagnostics(d.clone());
+        let custom = self.settings.borrow().lsp.get(&lang).cloned();
+        let servers = crate::extensions::servers_for(&self.extensions.borrow(), &lang, &path, &root, custom.as_ref(), |p| {
+            glib::find_program_in_path(p).is_some()
+        });
+        editor.detach_lsp();
+        for r in servers {
+            let Some(argv) = &r.argv else {
+                self.offer_install(&r.spec);
+                continue;
+            };
+            let Some(client) = self.lsp.client(argv, &root, &r.spec) else { continue };
+            if r.spec.primary && editor.lsp_link().is_none() {
+                editor.attach_lsp(client, &lang);
+            } else {
+                editor.attach_extra(client, &lang);
+            }
+        }
+        let uri = lsp::uri_for(&path);
+        if let Some(d) = self.lsp.diagnostics.borrow().get(&uri) {
+            editor.set_diagnostics(d.clone());
+        }
+    }
+
+    /// Once per session: say a server is missing, with Install when the
+    /// extension knows how.
+    fn offer_install(&self, spec: &crate::extensions::ServerSpec) {
+        if !self.install_offered.borrow_mut().insert(spec.name.clone()) {
+            return;
+        }
+        let program = spec.command.first().cloned().unwrap_or_default();
+        let Some(overlay) = self.status.widget.ancestor(adw::ToastOverlay::static_type()).and_downcast::<adw::ToastOverlay>() else { return };
+        let toast = adw::Toast::builder().timeout(8).build();
+        if spec.install.is_empty() {
+            toast.set_title(&format!("The {} language server ({program}) is not installed", spec.name));
+        } else {
+            toast.set_title(&format!("The {} language server is not installed", spec.name));
+            toast.set_button_label(Some("Install"));
+            toast.set_action_name(Some("win.install-server"));
+            toast.set_action_target_value(Some(&spec.name.to_variant()));
+        }
+        overlay.add_toast(toast);
+    }
+
+    /// Runs an extension's install command in a task terminal, then starts
+    /// the server for the open files.
+    fn install_server(self: &Rc<Self>, name: &str) {
+        let spec = self.extensions.borrow().iter().flat_map(|e| e.language_server.iter()).find(|s| s.name == name).cloned();
+        let Some(spec) = spec.filter(|s| !s.install.is_empty()) else { return };
+        let cwd = self.workspace.borrow().clone().unwrap_or_else(glib::home_dir);
+        self.show_panel_page("terminal");
+        let w = Rc::downgrade(self);
+        let name = name.to_string();
+        self.terminals.run_task(&format!("Install {name}"), &spec.install, &cwd, move |ok, _| {
+            let Some(wb) = w.upgrade() else { return };
+            if !ok {
+                wb.toast(&format!("Installing {name} failed: see the terminal"));
+                return;
+            }
+            wb.toast(&format!("Installed {name}"));
+            wb.install_offered.borrow_mut().remove(&name);
+            wb.reattach_all_lsp();
+        });
+    }
+
+    /// Attaches every open file again (after an install or a settings change).
+    fn reattach_all_lsp(self: &Rc<Self>) {
+        let mut seen: Vec<*const crate::document::Document> = Vec::new();
+        for e in self.editors.borrow().clone() {
+            let doc = Rc::as_ptr(&e.doc);
+            if !seen.contains(&doc) {
+                seen.push(doc);
+                self.attach_lsp(&e);
+            }
+        }
+    }
+
+    /// The Language Servers list on the Settings page.
+    fn server_infos(&self) -> Vec<crate::settings_page::ServerInfo> {
+        let exts = self.extensions.borrow();
+        exts.iter()
+            .flat_map(|e| {
+                e.language_server.iter().map(move |s| crate::settings_page::ServerInfo {
+                    name: s.name.clone(),
+                    languages: s.languages.join(", "),
+                    extension: e.name.clone(),
+                    found: s.command.first().is_some_and(|p| glib::find_program_in_path(p).is_some()),
+                    install: s.install.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// Dart's closing labels ("// Padding") at the end of closing lines.
+    fn lsp_notification(&self, method: &str, params: &Value) {
+        if method != "dart/textDocument/publishClosingLabels" {
+            return;
+        }
+        let Some(path) = params["uri"].as_str().and_then(lsp::path_for) else { return };
+        let on = self.settings.borrow().closing_labels;
+        let labels: Vec<(i32, String)> = params["labels"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|l| Some((l["range"]["end"]["line"].as_u64()? as i32, format!("// {}", l["label"].as_str()?))))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for e in self.editors.borrow().iter() {
+            if e.path.borrow().as_deref() == Some(path.as_path()) {
+                e.set_closing_labels(if on { &labels } else { &[] });
             }
         }
     }
@@ -2463,11 +2601,12 @@ impl Workbench {
             && file.starts_with(ws) {
                 return ws.clone();
             }
-        const MARKERS: &[&str] = &[".git", "Cargo.toml", "package.json", "pyproject.toml", "go.mod", "compile_commands.json"];
+        let mut markers = crate::extensions::root_markers(&self.extensions.borrow());
+        markers.push(".git".into());
         let parent = file.parent().unwrap_or(Path::new("/"));
         parent
             .ancestors()
-            .find(|d| MARKERS.iter().any(|m| d.join(m).exists()))
+            .find(|d| markers.iter().any(|m| d.join(m).exists()))
             .unwrap_or(parent)
             .to_path_buf()
     }
@@ -2638,7 +2777,10 @@ impl Workbench {
 
     /// Runs a code action: its edit, then its command.
     fn run_code_action(self: &Rc<Self>, e: &Rc<Editor>, a: Value) {
-        let Some((client, _)) = e.lsp_link() else { return };
+        // The server that offered it (code_actions tags each one).
+        let server = a["fernServer"].as_str().map(String::from);
+        let clients = e.lsp_clients();
+        let Some((client, _)) = clients.iter().find(|(c, _)| server.as_deref().is_none_or(|s| c.name == s)).cloned() else { return };
         if a.get("edit").is_some() {
             self.apply_workspace_edit(&a["edit"], client.utf8.get());
         }

@@ -52,21 +52,28 @@ pub struct Settings {
     pub terminal_shell: String,
     pub terminal_scrollback: u32,
 
-    /// Language servers, keyed by LSP language id.
+    /// Dart's "// Widget" labels after closing brackets.
+    pub closing_labels: bool,
+
+    /// Your own language server command per LSP language id; it replaces
+    /// the extension's primary server for that language.
     pub lsp: BTreeMap<String, Vec<String>>,
 }
 
+/// What `lsp` held by default before extensions: such entries are dropped
+/// on load, so the extensions' servers (and their options) apply.
+const OLD_LSP_DEFAULTS: [(&str, &[&str]); 7] = [
+    ("rust", &["rust-analyzer"]),
+    ("python", &["pyright-langserver", "--stdio"]),
+    ("javascript", &["typescript-language-server", "--stdio"]),
+    ("typescript", &["typescript-language-server", "--stdio"]),
+    ("c", &["clangd"]),
+    ("cpp", &["clangd"]),
+    ("go", &["gopls"]),
+];
+
 impl Default for Settings {
     fn default() -> Self {
-        let lsp = [
-            ("rust", &["rust-analyzer"][..]),
-            ("python", &["pyright-langserver", "--stdio"]),
-            ("javascript", &["typescript-language-server", "--stdio"]),
-            ("typescript", &["typescript-language-server", "--stdio"]),
-            ("c", &["clangd"]),
-            ("cpp", &["clangd"]),
-            ("go", &["gopls"]),
-        ];
         Settings {
             theme: "system".into(),
             editor_scheme_light: "Adwaita".into(),
@@ -99,10 +106,8 @@ impl Default for Settings {
             terminal_font: CODE_FONT.into(),
             terminal_shell: String::new(),
             terminal_scrollback: 10_000,
-            lsp: lsp
-                .iter()
-                .map(|(k, v)| (k.to_string(), v.iter().map(|s| s.to_string()).collect()))
-                .collect(),
+            closing_labels: true,
+            lsp: BTreeMap::new(),
         }
     }
 }
@@ -124,9 +129,10 @@ impl Settings {
         let text = std::fs::read_to_string(&path).unwrap_or_default();
         match toml::from_str::<Settings>(&text) {
             Ok(mut s) => {
-                // Keep default servers for languages the file does not mention.
-                for (k, v) in Settings::default().lsp {
-                    s.lsp.entry(k).or_insert(v);
+                for (lang, cmd) in OLD_LSP_DEFAULTS {
+                    if s.lsp.get(lang).is_some_and(|c| c == cmd) {
+                        s.lsp.remove(lang);
+                    }
                 }
                 // The old default font follows the new one.
                 for f in [&mut s.font, &mut s.terminal_font] {

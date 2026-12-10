@@ -1,0 +1,29 @@
+# ESLint problems and fixes, beside the language's own server.
+name = "eslint"
+
+[[language_server]]
+name = "eslint"
+primary = false
+languages = ["javascript", "typescript", "javascriptreact", "typescriptreact"]
+command = ["vscode-eslint-language-server", "--stdio"]
+local = ["node_modules/.bin/vscode-eslint-language-server"]
+install = "bun add -g vscode-langservers-extracted"
+activation = ["eslint.config.*", ".eslintrc", ".eslintrc.*", "package.json#eslint"]
+
+# The server asks for its settings without a section.
+[language_server.settings]
+validate = "on"
+run = "onType"
+packageManager = "npm"
+useESLintClass = false
+experimental = { useFlatConfig = false }
+codeAction = { disableRuleComment = { enable = true, location = "separateLine" }, showDocumentation = { enable = false } }
+codeActionOnSave = { mode = "all" }
+format = false
+quiet = false
+onIgnoredFiles = "off"
+options = {}
+rulesCustomizations = []
+problems = { shortenToSingleLine = false }
+workingDirectory = { mode = "location" }
+workspaceFolder = { uri = "${rootUri}", name = "${rootName}" }

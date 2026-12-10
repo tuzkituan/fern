@@ -15,7 +15,10 @@ use std::sync::mpsc;
 pub type Reply = Result<Value, String>;
 
 pub struct Handlers {
-    pub diagnostics: Box<dyn Fn(&str, &Value, bool)>,
+    /// (server, uri, diagnostics, utf8)
+    pub diagnostics: Box<dyn Fn(&str, &str, &Value, bool)>,
+    /// Notifications Fern has no built-in use for: (server, method, params).
+    pub notification: Box<dyn Fn(&str, &str, &Value)>,
     /// `workspace/applyEdit` from the server; returns whether it applied.
     pub apply_edit: Box<dyn Fn(&Value, bool) -> bool>,
     pub status: Box<dyn Fn(&str, Option<String>)>,
@@ -31,11 +34,20 @@ pub struct Client {
     /// True when the server agreed to UTF-8 positions; otherwise UTF-16.
     pub utf8: Cell<bool>,
     pub capabilities: RefCell<Value>,
+    /// Answers to `workspace/configuration`.
+    settings: Value,
     child: RefCell<Child>,
 }
 
+/// What an extension says about a server besides its command.
+pub struct Options {
+    pub name: String,
+    pub initialization_options: Value,
+    pub settings: Value,
+}
+
 impl Client {
-    pub fn start(cmd: &[String], root: &Path, handlers: Handlers) -> std::io::Result<Rc<Client>> {
+    pub fn start(cmd: &[String], root: &Path, handlers: Handlers, opts: Options) -> std::io::Result<Rc<Client>> {
         let mut child = Command::new(&cmd[0])
             .args(&cmd[1..])
             .current_dir(root)
@@ -65,11 +77,13 @@ impl Client {
             }
         });
 
-        let name = Path::new(&cmd[0])
-            .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let name = if opts.name.is_empty() {
+            Path::new(&cmd[0]).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+        } else {
+            opts.name
+        };
         let client = Rc::new(Client {
+            settings: opts.settings,
             name,
             writer: wtx,
             next_id: Cell::new(1),
@@ -96,19 +110,18 @@ impl Client {
         });
 
         let root_uri = gtk::gio::File::for_path(root).uri().to_string();
-        let init = client.raw_request(
-            "initialize",
-            json!({
+        let mut params = json!({
                 "processId": std::process::id(),
+                "clientInfo": {"name": "Fern"},
                 "rootUri": root_uri,
                 "workspaceFolders": [{"uri": root_uri, "name": root.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()}],
                 "capabilities": {
                     "general": {"positionEncodings": ["utf-8", "utf-16"]},
                     "window": {"workDoneProgress": true},
-                    "workspace": {"applyEdit": true, "workspaceEdit": {"documentChanges": true}, "symbol": {}},
+                    "workspace": {"applyEdit": true, "workspaceEdit": {"documentChanges": true}, "symbol": {}, "configuration": true, "didChangeConfiguration": {}, "workspaceFolders": true},
                     "textDocument": {
                         "synchronization": {"didSave": true},
-                        "completion": {"completionItem": {"snippetSupport": false}},
+                        "completion": {"completionItem": {"snippetSupport": true, "resolveSupport": {"properties": ["additionalTextEdits", "detail", "documentation"]}, "labelDetailsSupport": true}, "contextSupport": true},
                         "hover": {"contentFormat": ["plaintext", "markdown"]},
                         "definition": {"linkSupport": true},
                         "references": {},
@@ -120,16 +133,30 @@ impl Client {
                         "publishDiagnostics": {"relatedInformation": false}
                     }
                 }
-            }),
-        );
+            });
+        // Only when the extension gives some: servers read fields from it.
+        if !opts.initialization_options.is_null() {
+            params["initializationOptions"] = opts.initialization_options;
+        }
+        let init = client.raw_request("initialize", params);
         let weak = Rc::downgrade(&client);
         glib::spawn_future_local(async move {
-            let Ok(Ok(result)) = init.recv().await else { return };
+            let result = init.recv().await;
+            let Ok(Ok(result)) = result else {
+                if let (Some(client), Ok(Err(e))) = (weak.upgrade(), result) {
+                    (handlers.status)(&client.name, Some(format!("failed: {e}")));
+                }
+                return;
+            };
             let Some(client) = weak.upgrade() else { return };
             let caps = result.get("capabilities").cloned().unwrap_or(Value::Null);
             client.utf8.set(caps.get("positionEncoding").and_then(Value::as_str) == Some("utf-8"));
             *client.capabilities.borrow_mut() = caps;
             client.write(&json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
+            // Some servers (ESLint, Tailwind) wait for settings to be pushed.
+            if !client.settings.is_null() {
+                client.write(&json!({"jsonrpc": "2.0", "method": "workspace/didChangeConfiguration", "params": {"settings": client.settings}}));
+            }
             client.ready.set(true);
             for msg in client.queued.take() {
                 let _ = client.writer.send(msg);
@@ -196,8 +223,8 @@ impl Client {
             // Request from the server: answer what we can with an empty result.
             (Some(method), Some(id)) => {
                 let result = if method == "workspace/configuration" {
-                    let n = msg["params"]["items"].as_array().map_or(0, Vec::len);
-                    Value::Array(vec![Value::Null; n])
+                    let items = msg["params"]["items"].as_array().cloned().unwrap_or_default();
+                    Value::Array(items.iter().map(|i| crate::extensions::settings_section(&self.settings, i["section"].as_str())).collect())
                 } else if method == "workspace/applyEdit" {
                     json!({"applied": (handlers.apply_edit)(&msg["params"]["edit"], self.utf8.get())})
                 } else {
@@ -208,7 +235,7 @@ impl Client {
             (Some("textDocument/publishDiagnostics"), None) => {
                 let params = &msg["params"];
                 if let Some(uri) = params["uri"].as_str() {
-                    (handlers.diagnostics)(uri, &params["diagnostics"], self.utf8.get());
+                    (handlers.diagnostics)(&self.name, uri, &params["diagnostics"], self.utf8.get());
                 }
             }
             (Some("$/progress"), None) => {
@@ -222,6 +249,7 @@ impl Client {
                 };
                 (handlers.status)(&self.name, text);
             }
+            (Some(method), None) => (handlers.notification)(&self.name, method, &msg["params"]),
             _ => {}
         }
     }

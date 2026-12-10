@@ -1,0 +1,31 @@
+# HTML, CSS (and SCSS/Less) and JSON, from vscode-langservers-extracted.
+name = "web"
+
+[[language_server]]
+name = "html"
+languages = ["html"]
+command = ["vscode-html-language-server", "--stdio"]
+local = ["node_modules/.bin/vscode-html-language-server"]
+install = "bun add -g vscode-langservers-extracted"
+initialization_options = { provideFormatter = true }
+
+[[language_server]]
+name = "css"
+languages = ["css", "scss", "less"]
+command = ["vscode-css-language-server", "--stdio"]
+local = ["node_modules/.bin/vscode-css-language-server"]
+install = "bun add -g vscode-langservers-extracted"
+initialization_options = { provideFormatter = true }
+
+[language_server.settings]
+css = { validate = true }
+scss = { validate = true }
+less = { validate = true }
+
+[[language_server]]
+name = "json"
+languages = ["json"]
+command = ["vscode-json-language-server", "--stdio"]
+local = ["node_modules/.bin/vscode-json-language-server"]
+install = "bun add -g vscode-langservers-extracted"
+initialization_options = { provideFormatter = true }

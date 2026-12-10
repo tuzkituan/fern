@@ -1,0 +1,25 @@
+# JavaScript and TypeScript, with JSX/TSX.
+name = "typescript"
+
+# TypeScript 7 (the native compiler) has its own language server and no
+# tsserver.js for typescript-language-server to drive.
+[[language_server]]
+name = "typescript"
+languages = ["javascript", "typescript", "javascriptreact", "typescriptreact"]
+command = ["tsc", "--lsp", "--stdio"]
+local = ["node_modules/.bin/tsc"]
+root_markers = ["package.json", "tsconfig.json", "jsconfig.json"]
+activation = ["node_modules/typescript/lib/getExePath.js"]
+
+# TypeScript 6 and older.
+[[language_server]]
+name = "typescript"
+languages = ["javascript", "typescript", "javascriptreact", "typescriptreact"]
+command = ["typescript-language-server", "--stdio"]
+local = ["node_modules/.bin/typescript-language-server"]
+root_markers = ["package.json", "tsconfig.json", "jsconfig.json"]
+install = "bun add -g typescript-language-server typescript"
+
+[[snippets]]
+languages = ["javascriptreact", "typescriptreact"]
+path = "snippets/react.json"

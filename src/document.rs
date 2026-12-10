@@ -20,6 +20,9 @@ pub struct Document {
     crlf: Cell<bool>,
     version: Cell<i32>,
     lsp: RefCell<Option<(Rc<Client>, String)>>,
+    /// Servers beside the primary one (Tailwind, ESLint): they get the
+    /// whole text on each change.
+    extras: RefCell<Vec<(Rc<Client>, String)>>,
     change_timer: RefCell<Option<glib::SourceId>>,
     /// Ranged edits not yet sent to an incremental-sync server.
     pending: RefCell<Vec<serde_json::Value>>,
@@ -56,6 +59,7 @@ impl Document {
             crlf: Cell::new(false),
             version: Cell::new(0),
             lsp: RefCell::default(),
+            extras: RefCell::default(),
             change_timer: RefCell::default(),
             pending: RefCell::default(),
             git_base: RefCell::default(),
@@ -159,8 +163,8 @@ impl Document {
         let data = if self.crlf.get() { text.replace('\n', "\r\n") } else { text.to_string() };
         std::fs::write(&path, data).map_err(|e| e.to_string())?;
         self.buffer.set_modified(false);
-        if let Some((client, uri)) = self.lsp_link() {
-            self.flush_changes();
+        self.flush_changes();
+        for (client, uri) in self.lsp_clients() {
             client.notify("textDocument/didSave", json!({"textDocument": {"uri": uri}}));
         }
         Ok(())
@@ -210,6 +214,26 @@ impl Document {
         self.lsp.borrow().clone()
     }
 
+    /// The primary server, then the others.
+    pub fn lsp_clients(&self) -> Vec<(Rc<Client>, String)> {
+        self.lsp.borrow().iter().chain(self.extras.borrow().iter()).cloned().collect()
+    }
+
+    /// Opens the file in a server beside the primary one.
+    pub fn attach_extra(&self, client: Rc<Client>, language_id: &str) {
+        let Some(path) = self.path.borrow().clone() else { return };
+        let uri = uri_for(&path);
+        let (start, end) = self.buffer.bounds();
+        client.notify(
+            "textDocument/didOpen",
+            json!({"textDocument": {
+                "uri": uri, "languageId": language_id, "version": self.version.get().max(1),
+                "text": self.buffer.text(&start, &end, true).as_str()
+            }}),
+        );
+        self.extras.borrow_mut().push((client, uri));
+    }
+
     pub fn attach_lsp(&self, client: Rc<Client>, language_id: &str) {
         self.detach_lsp();
         let Some(path) = self.path.borrow().clone() else { return };
@@ -244,7 +268,8 @@ impl Document {
         if let Some(id) = self.change_timer.take() {
             id.remove();
         }
-        if let Some((client, uri)) = self.lsp.take() {
+        let extras = self.extras.take();
+        for (client, uri) in self.lsp.take().into_iter().chain(extras) {
             client.notify("textDocument/didClose", json!({"textDocument": {"uri": uri}}));
         }
     }
@@ -299,7 +324,7 @@ impl Document {
     }
 
     fn schedule_change(self: &Rc<Self>) {
-        if self.lsp.borrow().is_none() {
+        if self.lsp.borrow().is_none() && self.extras.borrow().is_empty() {
             return;
         }
         if let Some(id) = self.change_timer.take() {
@@ -324,9 +349,19 @@ impl Document {
     }
 
     fn send_change(&self) {
-        let Some((client, uri)) = self.lsp_link() else { return };
         let v = self.version.get() + 1;
         self.version.set(v);
+        if !self.extras.borrow().is_empty() {
+            let (start, end) = self.buffer.bounds();
+            let text = self.buffer.text(&start, &end, true);
+            for (client, uri) in self.extras.borrow().iter() {
+                client.notify(
+                    "textDocument/didChange",
+                    json!({"textDocument": {"uri": uri, "version": v}, "contentChanges": [{"text": text.as_str()}]}),
+                );
+            }
+        }
+        let Some((client, uri)) = self.lsp_link() else { return };
         let changes = if client.incremental() {
             self.pending.take()
         } else {

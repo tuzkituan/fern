@@ -1,0 +1,19 @@
+# Dart and Flutter: the analysis server that ships with the SDK.
+name = "dart"
+
+[[language_server]]
+name = "dart"
+languages = ["dart"]
+command = ["dart", "language-server", "--protocol=lsp"]
+root_markers = ["pubspec.yaml"]
+# Analyze only the packages that have open files: far less memory in big
+# workspaces. Closing labels ("// Padding") come as a Dart notification.
+initialization_options = { closingLabels = true, onlyAnalyzeProjectsWithOpenFiles = true, suggestFromUnimportedLibraries = true }
+
+[language_server.settings.dart]
+completeFunctionCalls = true
+showTodos = false
+
+[[snippets]]
+languages = ["dart"]
+path = "snippets/flutter.json"

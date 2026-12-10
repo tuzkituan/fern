@@ -1,0 +1,407 @@
+//! Declarative extensions: a folder with an `extension.toml` and snippet
+//! files, no code. They say which language servers serve which languages,
+//! where to find them (project-local first), how to install them, and
+//! which snippets a language has. Fern ships its own in `extensions/`;
+//! folders in `~/.config/fern/extensions/` add more, or replace a built-in
+//! one with the same name.
+
+use serde::Deserialize;
+use gtk::gio::prelude::FileExt;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+#[derive(Deserialize, Default, Clone, Debug)]
+#[serde(default)]
+pub struct Extension {
+    pub name: String,
+    pub language_server: Vec<ServerSpec>,
+    pub snippets: Vec<SnippetFile>,
+    /// Where it was loaded from (None for a built-in).
+    #[serde(skip)]
+    pub dir: Option<PathBuf>,
+    #[serde(skip)]
+    pub loaded_snippets: Vec<Snippet>,
+}
+
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct ServerSpec {
+    pub name: String,
+    /// LSP language ids it serves.
+    pub languages: Vec<String>,
+    pub command: Vec<String>,
+    /// Project-relative programs tried before `command[0]` on PATH, e.g.
+    /// `node_modules/.bin/typescript-language-server`.
+    pub local: Vec<String>,
+    /// Files that mark a project root for this server.
+    pub root_markers: Vec<String>,
+    /// Shell command that installs the server, offered when it is missing.
+    pub install: String,
+    /// The server only starts in projects that have one of these: a file
+    /// name (with `*` allowed) or `package.json#<dependency>`.
+    pub activation: Vec<String>,
+    /// Primary servers answer hover, definition, rename and formatting; the
+    /// others add problems, completions and fixes beside them.
+    pub primary: bool,
+    pub initialization_options: Value,
+    /// Answers to `workspace/configuration`, by section.
+    pub settings: Value,
+}
+
+impl Default for ServerSpec {
+    fn default() -> Self {
+        ServerSpec {
+            name: String::new(),
+            languages: Vec::new(),
+            command: Vec::new(),
+            local: Vec::new(),
+            root_markers: Vec::new(),
+            install: String::new(),
+            activation: Vec::new(),
+            primary: true,
+            initialization_options: Value::Null,
+            settings: Value::Null,
+        }
+    }
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct SnippetFile {
+    pub languages: Vec<String>,
+    pub path: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Snippet {
+    pub languages: Vec<String>,
+    pub prefix: String,
+    pub name: String,
+    pub description: String,
+    /// GtkSourceView / VS Code snippet syntax ($1, ${1:name}, $0).
+    pub body: String,
+}
+
+/// Built-in extensions: (manifest, snippet files by path).
+const BUILTIN: &[(&str, &[(&str, &str)])] = &[
+    (include_str!("../extensions/core/extension.toml"), &[]),
+    (
+        include_str!("../extensions/dart/extension.toml"),
+        &[("snippets/flutter.json", include_str!("../extensions/dart/snippets/flutter.json"))],
+    ),
+    (
+        include_str!("../extensions/typescript/extension.toml"),
+        &[("snippets/react.json", include_str!("../extensions/typescript/snippets/react.json"))],
+    ),
+    (include_str!("../extensions/web/extension.toml"), &[]),
+    (include_str!("../extensions/tailwind/extension.toml"), &[]),
+    (include_str!("../extensions/eslint/extension.toml"), &[]),
+];
+
+/// Parses VS Code snippet JSON: `{ name: { prefix, body, description } }`,
+/// where prefix and body may be strings or lists of strings.
+pub fn parse_snippets(json: &str, languages: &[String]) -> Vec<Snippet> {
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(json) else { return Vec::new() };
+    let lines = |v: &Value| match v {
+        Value::Array(a) => a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n"),
+        Value::String(s) => s.clone(),
+        _ => String::new(),
+    };
+    let mut out = Vec::new();
+    for (name, s) in map {
+        let body = lines(&s["body"]);
+        let prefixes: Vec<String> = match &s["prefix"] {
+            Value::Array(a) => a.iter().filter_map(Value::as_str).map(String::from).collect(),
+            Value::String(p) => vec![p.clone()],
+            _ => Vec::new(),
+        };
+        for prefix in prefixes {
+            out.push(Snippet {
+                languages: languages.to_vec(),
+                prefix,
+                name: name.clone(),
+                description: s["description"].as_str().unwrap_or(&name).to_string(),
+                body: body.clone(),
+            });
+        }
+    }
+    out
+}
+
+fn parse(manifest: &str, read: impl Fn(&str) -> Option<String>) -> Result<Extension, String> {
+    let mut ext: Extension = toml::from_str(manifest).map_err(|e| e.message().to_string())?;
+    for f in &ext.snippets {
+        if let Some(json) = read(&f.path) {
+            ext.loaded_snippets.extend(parse_snippets(&json, &f.languages));
+        }
+    }
+    Ok(ext)
+}
+
+pub fn user_dir() -> PathBuf {
+    gtk::glib::user_config_dir().join("fern").join("extensions")
+}
+
+/// All extensions: the built-in ones, then the user's (which replace a
+/// built-in of the same name). Errors name the folder that failed.
+pub fn load() -> (Vec<Extension>, Vec<String>) {
+    let mut list: Vec<Extension> = BUILTIN
+        .iter()
+        .filter_map(|(m, files)| parse(m, |p| files.iter().find(|(name, _)| *name == p).map(|(_, s)| s.to_string())).ok())
+        .collect();
+    let mut errors = Vec::new();
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(user_dir())
+        .map(|r| r.flatten().map(|e| e.path()).filter(|p| p.join("extension.toml").is_file()).collect())
+        .unwrap_or_default();
+    dirs.sort();
+    for dir in dirs {
+        let Ok(manifest) = std::fs::read_to_string(dir.join("extension.toml")) else { continue };
+        match parse(&manifest, |p| std::fs::read_to_string(dir.join(p)).ok()) {
+            Ok(mut ext) => {
+                if ext.name.is_empty() {
+                    ext.name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                }
+                ext.dir = Some(dir);
+                list.retain(|e| e.name != ext.name);
+                list.push(ext);
+            }
+            Err(e) => errors.push(format!("{}: {e}", dir.display())),
+        }
+    }
+    (list, errors)
+}
+
+/// A server ready to start for one file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Resolved {
+    pub spec: ServerSpec,
+    /// The command with its program resolved, or None when it is missing.
+    pub argv: Option<Vec<String>>,
+}
+
+/// The folders from the file's up to the project root (inclusive): where
+/// project-local tools and activation files may live in a monorepo.
+fn search_dirs(file: &Path, root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for d in file.parent().unwrap_or(root).ancestors() {
+        if !d.starts_with(root) {
+            break;
+        }
+        out.push(d.to_path_buf());
+    }
+    if out.is_empty() {
+        out.push(root.to_path_buf());
+    }
+    out
+}
+
+/// `tailwind.config.*` style matching on one name.
+fn glob_match(pattern: &str, name: &str) -> bool {
+    match pattern.split_once('*') {
+        Some((pre, post)) => name.len() >= pre.len() + post.len() && name.starts_with(pre) && name.ends_with(post),
+        None => pattern == name,
+    }
+}
+
+fn has_dependency(package_json: &Path, dep: &str) -> bool {
+    let Ok(text) = std::fs::read_to_string(package_json) else { return false };
+    let Ok(v) = serde_json::from_str::<Value>(&text) else { return false };
+    ["dependencies", "devDependencies", "peerDependencies"].iter().any(|k| v[k].get(dep).is_some())
+}
+
+/// True when the project has one of `activation`'s markers (or it is empty).
+pub fn activated(spec: &ServerSpec, file: &Path, root: &Path) -> bool {
+    if spec.activation.is_empty() {
+        return true;
+    }
+    let dirs = search_dirs(file, root);
+    spec.activation.iter().any(|a| {
+        dirs.iter().any(|d| match a.split_once('#') {
+            Some((f, dep)) => has_dependency(&d.join(f), dep),
+            None if a.contains('*') => std::fs::read_dir(d)
+                .map(|r| r.flatten().any(|e| glob_match(a, &e.file_name().to_string_lossy())))
+                .unwrap_or(false),
+            None => d.join(a).exists(),
+        })
+    })
+}
+
+/// The program for `spec`: project-local first, then `find` (a PATH lookup).
+pub fn resolve_argv(spec: &ServerSpec, file: &Path, root: &Path, find: impl Fn(&str) -> bool) -> Option<Vec<String>> {
+    let first = spec.command.first()?;
+    for d in search_dirs(file, root) {
+        for l in &spec.local {
+            let p = d.join(l);
+            if p.is_file() {
+                let mut argv = vec![p.to_string_lossy().into_owned()];
+                argv.extend(spec.command[1..].iter().cloned());
+                return Some(argv);
+            }
+        }
+    }
+    find(first).then(|| spec.command.clone())
+}
+
+/// The servers for a language in a project, primary first. `custom` is the
+/// user's own command for the language (Settings), which replaces the
+/// primary server's.
+pub fn servers_for(
+    exts: &[Extension],
+    lang: &str,
+    file: &Path,
+    root: &Path,
+    custom: Option<&Vec<String>>,
+    find: impl Fn(&str) -> bool,
+) -> Vec<Resolved> {
+    let mut out: Vec<Resolved> = Vec::new();
+    for ext in exts {
+        for spec in &ext.language_server {
+            if !spec.languages.iter().any(|l| l == lang) || !activated(spec, file, root) {
+                continue;
+            }
+            // One primary per language: the first one wins.
+            if spec.primary && out.iter().any(|r| r.spec.primary) {
+                continue;
+            }
+            let mut spec = spec.clone();
+            if spec.primary
+                && let Some(cmd) = custom.filter(|c| !c.is_empty()) {
+                    spec.command = cmd.clone();
+                    spec.local.clear();
+                }
+            let argv = resolve_argv(&spec, file, root, &find);
+            out.push(Resolved { spec, argv });
+        }
+    }
+    if !out.iter().any(|r| r.spec.primary)
+        && let Some(cmd) = custom.filter(|c| !c.is_empty()) {
+            let spec = ServerSpec { name: cmd[0].clone(), languages: vec![lang.into()], command: cmd.clone(), ..Default::default() };
+            let argv = find(&cmd[0]).then(|| cmd.clone());
+            out.push(Resolved { spec, argv });
+        }
+    out.sort_by_key(|r| !r.spec.primary);
+    out
+}
+
+/// Every root marker the extensions know, for finding a project's folder.
+pub fn root_markers(exts: &[Extension]) -> Vec<String> {
+    let mut m: Vec<String> = exts.iter().flat_map(|e| e.language_server.iter().flat_map(|s| s.root_markers.clone())).collect();
+    m.sort();
+    m.dedup();
+    m
+}
+
+/// Snippets for a language.
+#[cfg(test)]
+pub fn snippets_for<'a>(exts: &'a [Extension], lang: &str) -> Vec<&'a Snippet> {
+    exts.iter().flat_map(|e| e.loaded_snippets.iter()).filter(|s| s.languages.iter().any(|l| l == lang)).collect()
+}
+
+thread_local! {
+    /// The loaded extensions' snippets, for the completion provider.
+    static SNIPPETS: std::cell::RefCell<Vec<Snippet>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Makes these extensions' snippets the ones completion offers.
+pub fn use_snippets(exts: &[Extension]) {
+    let all = exts.iter().flat_map(|e| e.loaded_snippets.iter().cloned()).collect();
+    SNIPPETS.with(|s| *s.borrow_mut() = all);
+}
+
+/// Snippets offered for a language.
+pub fn current_snippets(lang: &str) -> Vec<Snippet> {
+    SNIPPETS.with(|s| s.borrow().iter().filter(|x| x.languages.iter().any(|l| l == lang)).cloned().collect())
+}
+
+/// Replaces `${rootUri}`, `${rootPath}` and `${rootName}` in strings.
+pub fn expand(v: &Value, root: &Path) -> Value {
+    match v {
+        Value::String(s) => Value::String(
+            s.replace("${rootUri}", &gtk::gio::File::for_path(root).uri())
+                .replace("${rootPath}", &root.to_string_lossy())
+                .replace("${rootName}", &root.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()),
+        ),
+        Value::Array(a) => Value::Array(a.iter().map(|x| expand(x, root)).collect()),
+        Value::Object(o) => Value::Object(o.iter().map(|(k, x)| (k.clone(), expand(x, root))).collect()),
+        other => other.clone(),
+    }
+}
+
+/// The settings answer for one `workspace/configuration` section
+/// ("css" or "tailwindCSS.lint"); no section means all of them.
+pub fn settings_section(settings: &Value, section: Option<&str>) -> Value {
+    let Some(section) = section.filter(|s| !s.is_empty()) else { return settings.clone() };
+    let mut v = settings;
+    for part in section.split('.') {
+        match v.get(part) {
+            Some(x) => v = x,
+            None => return Value::Null,
+        }
+    }
+    v.clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn exts() -> Vec<Extension> {
+        BUILTIN.iter().filter_map(|(m, files)| parse(m, |p| files.iter().find(|(n, _)| *n == p).map(|(_, s)| s.to_string())).ok()).collect()
+    }
+
+    #[test]
+    fn builtins_parse_with_snippets() {
+        let e = exts();
+        assert_eq!(e.len(), BUILTIN.len(), "a built-in manifest failed to parse");
+        let dart = e.iter().find(|x| x.name == "dart").unwrap();
+        assert_eq!(dart.language_server[0].command, ["dart", "language-server", "--protocol=lsp"]);
+        assert_eq!(dart.language_server[0].initialization_options["closingLabels"], true);
+        assert_eq!(dart.language_server[0].settings["dart"]["completeFunctionCalls"], true);
+        let stful = snippets_for(&e, "dart").into_iter().find(|s| s.prefix == "stful").unwrap();
+        assert!(stful.body.contains("createState()"));
+        assert!(snippets_for(&e, "typescriptreact").iter().any(|s| s.prefix == "rfc"));
+    }
+
+    #[test]
+    fn picks_local_then_path_and_activation() {
+        let dir = std::env::temp_dir().join(format!("fern-ext-{}", std::process::id()));
+        let app = dir.join("apps/web");
+        std::fs::create_dir_all(app.join("src")).unwrap();
+        std::fs::create_dir_all(dir.join("node_modules/.bin")).unwrap();
+        std::fs::write(dir.join("node_modules/.bin/typescript-language-server"), "").unwrap();
+        std::fs::write(app.join("package.json"), r#"{"devDependencies": {"tailwindcss": "4"}}"#).unwrap();
+        let file = app.join("src/App.tsx");
+        let e = exts();
+        let got = servers_for(&e, "typescriptreact", &file, &dir, None, |_| false);
+        let names: Vec<&str> = got.iter().map(|r| r.spec.name.as_str()).collect();
+        // ESLint is not activated (no config); Tailwind is (dependency).
+        assert_eq!(names, ["typescript", "tailwind"]);
+        assert_eq!(got[0].spec.command[0], "typescript-language-server");
+        // A TypeScript 7 project gets its built-in server instead.
+        std::fs::create_dir_all(dir.join("node_modules/typescript/lib")).unwrap();
+        std::fs::write(dir.join("node_modules/typescript/lib/getExePath.js"), "").unwrap();
+        std::fs::write(dir.join("node_modules/.bin/tsc"), "").unwrap();
+        let ts7 = servers_for(&e, "typescriptreact", &file, &dir, None, |_| false);
+        assert!(ts7[0].argv.as_ref().unwrap()[0].ends_with("node_modules/.bin/tsc"));
+        assert_eq!(ts7[0].argv.as_ref().unwrap()[1], "--lsp");
+        assert!(got[0].argv.as_ref().unwrap()[0].ends_with("node_modules/.bin/typescript-language-server"));
+        assert_eq!(got[1].argv, None);
+        // A custom command replaces the primary server.
+        let custom = vec!["my-ts".to_string()];
+        let got = servers_for(&e, "typescriptreact", &file, &dir, Some(&custom), |p| p == "my-ts");
+        assert_eq!(got[0].argv, Some(custom));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(glob_match("tailwind.config.*", "tailwind.config.ts"));
+        assert!(!glob_match("tailwind.config.*", "tailwind.css"));
+    }
+
+    #[test]
+    fn settings_sections_and_expansion() {
+        let s = serde_json::json!({"css": {"validate": true}, "workspaceFolder": {"uri": "${rootUri}"}});
+        assert_eq!(settings_section(&s, Some("css.validate")), true);
+        assert_eq!(settings_section(&s, Some("nope")), Value::Null);
+        assert_eq!(settings_section(&s, None), s);
+        let x = expand(&s, Path::new("/tmp/proj"));
+        assert_eq!(x["workspaceFolder"]["uri"], "file:///tmp/proj");
+    }
+}

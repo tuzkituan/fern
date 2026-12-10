@@ -41,6 +41,8 @@ pub struct Editor {
     fold_timer: RefCell<Option<glib::SourceId>>,
     pub intel: crate::intel::State,
     pub git: crate::editor_git::State,
+    /// Dart closing labels at line ends.
+    closing: sourceview5::AnnotationProvider,
 }
 
 impl std::ops::Deref for Editor {
@@ -67,6 +69,8 @@ impl Editor {
         view.set_auto_indent(true);
         view.set_indent_on_tab(true);
         view.set_smart_backspace(true);
+        // Tab and Shift+Tab move between a snippet's tab stops.
+        view.set_enable_snippets(true);
         view.set_smart_home_end(sourceview5::SmartHomeEndType::Before);
         view.set_monospace(true);
         view.set_hexpand(true);
@@ -83,6 +87,8 @@ impl Editor {
 
         let intel = crate::intel::State::new(&view);
         let git = crate::editor_git::State::new(&view);
+        let closing = sourceview5::AnnotationProvider::new();
+        sourceview5::prelude::ViewExt::annotations(view.upcast_ref::<sourceview5::View>()).add_provider(&closing);
         // Sticky scroll and the lightbulb float over the text, not the minimap.
         let text_overlay = gtk::Overlay::builder().child(&scrolled).hexpand(true).build();
         text_overlay.add_overlay(&intel.sticky);
@@ -116,15 +122,19 @@ impl Editor {
             fold_timer: RefCell::default(),
             intel,
             git,
+            closing,
         });
         editor.find.connect(&editor);
 
         let completion = sourceview5::prelude::ViewExt::completion(&editor.view);
         completion.add_provider(&providers::CompletionProvider::new(&editor));
+        completion.add_provider(&providers::SnippetProvider::new(&editor));
         let words = sourceview5::CompletionWords::new(Some("Words"));
         words.register(&editor.buffer);
         completion.add_provider(&words);
         completion.set_show_icons(true);
+        // The first suggestion is selected, so Enter takes it (VS Code).
+        completion.set_select_on_show(true);
         editor.view.hover().add_provider(&providers::HoverProvider::new(&editor));
 
         sourceview5::prelude::ViewExt::gutter(&editor.view, gtk::TextWindowType::Left)
@@ -288,6 +298,14 @@ impl Editor {
             }
             crate::intel::update_sticky(&e);
         });
+    }
+
+    pub fn set_closing_labels(&self, labels: &[(i32, String)]) {
+        self.closing.remove_all();
+        for (line, text) in labels {
+            let a = sourceview5::Annotation::new(Some(text), None::<gtk::gio::Icon>, *line, sourceview5::AnnotationStyle::None);
+            self.closing.add_annotation(&a);
+        }
     }
 
     /// A click on a change bar.

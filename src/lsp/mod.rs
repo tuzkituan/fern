@@ -20,6 +20,8 @@ pub struct Diag {
     pub utf8: bool,
     /// The diagnostic as the server sent it, for code action requests.
     pub raw: Value,
+    /// The server that reported it ("task" for task output).
+    pub server: String,
 }
 
 /// Maps a GtkSourceView language id to an LSP language id.
@@ -79,7 +81,11 @@ type Key = (Vec<String>, PathBuf);
 /// Owns the running language servers and the diagnostics they report.
 pub struct Lsp {
     clients: RefCell<HashMap<Key, Option<Rc<Client>>>>,
+    /// Every server's diagnostics for a file, merged.
     pub diagnostics: RefCell<BTreeMap<String, Vec<Diag>>>,
+    by_server: RefCell<BTreeMap<(String, String), Vec<Diag>>>,
+    /// (server, method, params) for notifications Fern handles elsewhere.
+    pub on_notification: RefCell<Option<Box<dyn Fn(&str, &str, &Value)>>>,
     pub on_diagnostics: RefCell<Option<Box<dyn Fn(&str)>>>,
     pub on_status: RefCell<Option<Box<dyn Fn(String)>>>,
     pub on_apply_edit: RefCell<Option<Box<dyn Fn(&Value, bool) -> bool>>>,
@@ -91,6 +97,8 @@ impl Lsp {
         Rc::new(Lsp {
             clients: RefCell::default(),
             diagnostics: RefCell::default(),
+            by_server: RefCell::default(),
+            on_notification: RefCell::default(),
             on_diagnostics: RefCell::default(),
             on_status: RefCell::default(),
             on_apply_edit: RefCell::default(),
@@ -99,8 +107,8 @@ impl Lsp {
     }
 
     /// Returns the client for this command and root, starting it on first use.
-    pub fn client(self: &Rc<Self>, cmd: &[String], root: &Path) -> Option<Rc<Client>> {
-        if cmd.is_empty() || glib::find_program_in_path(&cmd[0]).is_none() {
+    pub fn client(self: &Rc<Self>, cmd: &[String], root: &Path, spec: &crate::extensions::ServerSpec) -> Option<Rc<Client>> {
+        if cmd.is_empty() || (!Path::new(&cmd[0]).is_file() && glib::find_program_in_path(&cmd[0]).is_none()) {
             return None;
         }
         let key = (cmd.to_vec(), root.to_path_buf());
@@ -110,16 +118,23 @@ impl Lsp {
         let weak: Weak<Lsp> = Rc::downgrade(self);
         let weak2 = weak.clone();
         let weak3 = weak.clone();
+        let weak4 = weak.clone();
         let handlers = Handlers {
             apply_edit: Box::new(move |edit, utf8| {
                 let Some(lsp) = weak3.upgrade() else { return false };
                 let cb = lsp.on_apply_edit.borrow();
                 cb.as_ref().is_some_and(|f| f(edit, utf8))
             }),
-            diagnostics: Box::new(move |uri, list, utf8| {
+            diagnostics: Box::new(move |server, uri, list, utf8| {
                 if let Some(lsp) = weak.upgrade() {
-                    lsp.set_diagnostics(uri, list, utf8);
+                    lsp.set_diagnostics(server, uri, list, utf8);
                 }
+            }),
+            notification: Box::new(move |server, method, params| {
+                if let Some(lsp) = weak4.upgrade()
+                    && let Some(cb) = &*lsp.on_notification.borrow() {
+                        cb(server, method, params);
+                    }
             }),
             status: Box::new(move |name, text| {
                 if let Some(lsp) = weak2.upgrade() {
@@ -127,7 +142,12 @@ impl Lsp {
                 }
             }),
         };
-        let client = Client::start(cmd, root, handlers).ok();
+        let opts = client::Options {
+            name: spec.name.clone(),
+            initialization_options: crate::extensions::expand(&spec.initialization_options, root),
+            settings: crate::extensions::expand(&spec.settings, root),
+        };
+        let client = Client::start(cmd, root, handlers, opts).ok();
         if let Some(c) = &client {
             self.set_progress(&c.name, Some("starting".into()));
         }
@@ -155,7 +175,7 @@ impl Lsp {
         }
     }
 
-    fn set_diagnostics(&self, uri: &str, list: &Value, utf8: bool) {
+    fn set_diagnostics(&self, server: &str, uri: &str, list: &Value, utf8: bool) {
         let diags: Vec<Diag> = list
             .as_array()
             .map(|a| {
@@ -166,16 +186,25 @@ impl Lsp {
                         message: d["message"].as_str().unwrap_or("").to_string(),
                         utf8,
                         raw: d.clone(),
+                        server: server.to_string(),
                     })
                     .collect()
             })
             .unwrap_or_default();
         {
-            let mut map = self.diagnostics.borrow_mut();
+            let key = (uri.to_string(), server.to_string());
+            let mut by = self.by_server.borrow_mut();
             if diags.is_empty() {
+                by.remove(&key);
+            } else {
+                by.insert(key, diags);
+            }
+            let merged: Vec<Diag> = by.iter().filter(|((u, _), _)| u == uri).flat_map(|(_, d)| d.iter().cloned()).collect();
+            let mut map = self.diagnostics.borrow_mut();
+            if merged.is_empty() {
                 map.remove(uri);
             } else {
-                map.insert(uri.to_string(), diags);
+                map.insert(uri.to_string(), merged);
             }
         }
         if let Some(cb) = &*self.on_diagnostics.borrow() {

@@ -1,0 +1,82 @@
+{
+  "Stateless widget": {
+    "prefix": "stless",
+    "description": "A StatelessWidget",
+    "body": [
+      "class ${1:MyWidget} extends StatelessWidget {",
+      "  const ${1:MyWidget}({super.key});",
+      "",
+      "  @override",
+      "  Widget build(BuildContext context) {",
+      "    return ${0:const Placeholder()};",
+      "  }",
+      "}"
+    ]
+  },
+  "Stateful widget": {
+    "prefix": "stful",
+    "description": "A StatefulWidget with its State",
+    "body": [
+      "class ${1:MyWidget} extends StatefulWidget {",
+      "  const ${1:MyWidget}({super.key});",
+      "",
+      "  @override",
+      "  State<${1:MyWidget}> createState() => _${1:MyWidget}State();",
+      "}",
+      "",
+      "class _${1:MyWidget}State extends State<${1:MyWidget}> {",
+      "  @override",
+      "  Widget build(BuildContext context) {",
+      "    return ${0:const Placeholder()};",
+      "  }",
+      "}"
+    ]
+  },
+  "Animated stateful widget": {
+    "prefix": "stanim",
+    "description": "A StatefulWidget with an AnimationController",
+    "body": [
+      "class ${1:MyWidget} extends StatefulWidget {",
+      "  const ${1:MyWidget}({super.key});",
+      "",
+      "  @override",
+      "  State<${1:MyWidget}> createState() => _${1:MyWidget}State();",
+      "}",
+      "",
+      "class _${1:MyWidget}State extends State<${1:MyWidget}> with SingleTickerProviderStateMixin {",
+      "  late final AnimationController _controller = AnimationController(vsync: this, duration: ${2:const Duration(milliseconds: 300)});",
+      "",
+      "  @override",
+      "  void dispose() {",
+      "    _controller.dispose();",
+      "    super.dispose();",
+      "  }",
+      "",
+      "  @override",
+      "  Widget build(BuildContext context) {",
+      "    return ${0:const Placeholder()};",
+      "  }",
+      "}"
+    ]
+  },
+  "initState": {
+    "prefix": "initS",
+    "description": "initState override",
+    "body": ["@override", "void initState() {", "  super.initState();", "  $0", "}"]
+  },
+  "dispose": {
+    "prefix": "dis",
+    "description": "dispose override",
+    "body": ["@override", "void dispose() {", "  $0", "  super.dispose();", "}"]
+  },
+  "build": {
+    "prefix": "build",
+    "description": "build method",
+    "body": ["@override", "Widget build(BuildContext context) {", "  return ${0:const Placeholder()};", "}"]
+  },
+  "main": {
+    "prefix": "main",
+    "description": "main with runApp",
+    "body": ["void main() {", "  runApp(${0:const MyApp()});", "}"]
+  }
+}

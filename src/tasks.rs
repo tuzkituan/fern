@@ -169,7 +169,7 @@ fn diag(line: u32, col: u32, severity: &str, message: &str) -> Diag {
         _ => 3,
     };
     let (l, c) = (line.saturating_sub(1), col.saturating_sub(1));
-    Diag { range: [l, c, l, c], severity, message: message.trim().to_string(), utf8: true, raw: serde_json::Value::Null }
+    Diag { range: [l, c, l, c], severity, message: message.trim().to_string(), utf8: true, raw: serde_json::Value::Null, server: "task".into() }
 }
 
 /// Problems in a task's output: rustc/cargo, gcc/clang, tsc, eslint

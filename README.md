@@ -15,7 +15,9 @@ A code editor for GNOME, laid out like VS Code: activity bar, sidebar, editor ta
 - **Source control**: changes and staged changes, stage, unstage and discard, commit, pull, push, fetch, sync, stash, side-by-side diffs and change bars in the gutter. Click a change bar (or `Alt+F3`) to see that change with Stage and Revert. Inline blame on the caret line, a branch picker that creates and deletes branches, and a COMMITS history whose files open as diffs.
 - **Terminal**: `` Ctrl+` `` opens one in the project folder; `` Ctrl+Shift+` `` adds more and `Ctrl+Shift+5` splits. `Ctrl+F` finds in the output, `Ctrl+click` opens URLs and `file:line:col` links. `Ctrl+Shift+C` / `Ctrl+Shift+V` copy and paste.
 - **Tasks**: Tasks: Run Task lists the tasks of Cargo, package.json, pubspec.yaml, Makefiles and `.vscode/tasks.json`; `Ctrl+Shift+B` runs the default build task. Errors in the output (rustc, gcc, clang, tsc, eslint, dart) go to Problems.
-- **Language servers**: diagnostics and a Problems panel (`F8` to step through), completion, hover, go to definition (`F12`, `Ctrl+click`), rename (`F2`), format (`Shift+Alt+F`, or on save), references (`Shift+F12`), peek definition (`Alt+F12`), workspace symbols (`Ctrl+T`), quick fixes (`Ctrl+.`), signature help and inlay hints, plus breadcrumbs and sticky scroll. rust-analyzer, pyright, typescript-language-server, clangd and gopls are set up out of the box and start when they are on `PATH`.
+- **Language servers**: diagnostics and a Problems panel (`F8` to step through), completion, hover, go to definition (`F12`, `Ctrl+click`), rename (`F2`), format (`Shift+Alt+F`, or on save), references (`Shift+F12`), peek definition (`Alt+F12`), workspace symbols (`Ctrl+T`), quick fixes (`Ctrl+.`), signature help and inlay hints, plus breadcrumbs and sticky scroll. Completion takes snippets with tab stops and auto-imports. A file can have several servers (Tailwind and ESLint beside TypeScript).
+- **Extensions**: a language is a folder with an `extension.toml` (its language servers, where to find them, how to install them, their settings) and VS Code snippet files; no code. Built in: Dart/Flutter (with closing labels such as `// Padding`, and Flutter snippets like `stless`), TypeScript/JavaScript with JSX (TypeScript 7's own server or typescript-language-server, project copy in `node_modules` first, React snippets like `rfc`), HTML, CSS, JSON, Tailwind, ESLint, Rust, Python, C/C++ and Go. A missing server offers an Install button. Add or replace extensions in `~/.config/fern/extensions/` (Extensions: Open Extensions Folder).
+- **Shell environment**: started from the app grid, Fern still finds what your shell's startup files add to `PATH` (flutter, bun, node), as VS Code does.
 - **Settings**: a searchable Settings tab (`Ctrl+,`) for theme, editor themes, font, tabs, wrapping, whitespace, ruler, auto save, format on save, excludes, terminal and language servers, plus a Keyboard Shortcuts view (`Ctrl+K Ctrl+S`).
 
 ## Build
@@ -38,7 +40,7 @@ Fern uses VS Code's default Linux keybindings, including `Ctrl+K` chords (`Ctrl+
 
 ## Not yet
 
-Extensions, remote editing and a debugger. Inlay hints sit at the end of the line rather than inside it (GtkSourceView cannot put text mid-line), and preview tabs are marked with an eye icon instead of an italic title.
+Code extensions (Fern's extensions are declarative), remote editing and a debugger. Inlay hints sit at the end of the line rather than inside it (GtkSourceView cannot put text mid-line), and preview tabs are marked with an eye icon instead of an italic title.
 
 ## License
 

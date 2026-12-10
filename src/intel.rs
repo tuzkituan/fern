@@ -650,25 +650,43 @@ pub fn signature_help(e: &Rc<Editor>) {
 // ---- code actions ----
 
 fn caret_diagnostics(e: &Editor) -> Vec<Value> {
+    caret_diagnostics_of(e, None)
+}
+
+/// The caret line's diagnostics, from one server if given.
+fn caret_diagnostics_of(e: &Editor, server: Option<&str>) -> Vec<Value> {
     let line = caret(e).line() as u32;
-    e.diagnostics().into_iter().filter(|d| d.range[0] <= line && line <= d.range[2]).map(|d| d.raw).collect()
+    e.diagnostics()
+        .into_iter()
+        .filter(|d| d.range[0] <= line && line <= d.range[2] && server.is_none_or(|s| d.server == s))
+        .map(|d| d.raw)
+        .collect()
 }
 
 /// Requests the code actions at the caret.
+/// Requests the code actions at the caret from every server of the file
+/// (ESLint's fixes beside TypeScript's); each is tagged with its server.
 async fn code_actions(e: &Rc<Editor>) -> Vec<Value> {
-    let Some((client, uri)) = e.lsp_link().filter(|(c, _)| c.has_capability("codeActionProvider")) else { return Vec::new() };
     e.flush_changes();
-    let utf8 = client.utf8.get();
     let (s, end) = e.buffer.selection_bounds().unwrap_or_else(|| (caret(e), caret(e)));
-    let params = json!({
-        "textDocument": {"uri": uri},
-        "range": {"start": lsp::iter_to_pos(&s, utf8), "end": lsp::iter_to_pos(&end, utf8)},
-        "context": {"diagnostics": caret_diagnostics(e), "triggerKind": 1},
-    });
-    let mut list = match client.request("textDocument/codeAction", params).await {
-        Ok(Value::Array(a)) => a,
-        _ => Vec::new(),
-    };
+    let mut list = Vec::new();
+    for (client, uri) in e.lsp_clients() {
+        if !client.has_capability("codeActionProvider") {
+            continue;
+        }
+        let utf8 = client.utf8.get();
+        let params = json!({
+            "textDocument": {"uri": uri},
+            "range": {"start": lsp::iter_to_pos(&s, utf8), "end": lsp::iter_to_pos(&end, utf8)},
+            "context": {"diagnostics": caret_diagnostics_of(e, Some(&client.name)), "triggerKind": 1},
+        });
+        if let Ok(Value::Array(a)) = client.request("textDocument/codeAction", params).await {
+            list.extend(a.into_iter().map(|mut a| {
+                a["fernServer"] = Value::String(client.name.clone());
+                a
+            }));
+        }
+    }
     // Preferred and quick fixes first, as VS Code orders them.
     list.sort_by_key(|a| {
         let preferred = a["isPreferred"].as_bool() == Some(true);
