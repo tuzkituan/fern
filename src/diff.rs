@@ -1,0 +1,273 @@
+//! Side-by-side diff tab and the live change bars in the editor gutter.
+
+use adw::prelude::*;
+use gtk::{gdk, glib, graphene, subclass::prelude::*};
+use similar::{DiffOp, TextDiff};
+use sourceview5::prelude::BufferExt as _;
+use sourceview5::subclass::prelude::*;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind {
+    Added,
+    Modified,
+    /// Lines were removed right after this line.
+    Deleted,
+}
+
+fn diff_lines<'a>(old: &'a str, new: &'a str) -> TextDiff<'a, 'a, str> {
+    TextDiff::configure().timeout(Duration::from_millis(200)).diff_lines(old, new)
+}
+
+/// Gutter markers for `new` compared with `old`, keyed by 0-based line.
+pub fn markers(old: &str, new: &str) -> HashMap<u32, Kind> {
+    let mut out = HashMap::new();
+    for op in diff_lines(old, new).ops() {
+        match *op {
+            DiffOp::Insert { new_index, new_len, .. } => {
+                for l in new_index..new_index + new_len {
+                    out.insert(l as u32, Kind::Added);
+                }
+            }
+            DiffOp::Replace { new_index, new_len, .. } => {
+                for l in new_index..new_index + new_len {
+                    out.insert(l as u32, Kind::Modified);
+                }
+            }
+            DiffOp::Delete { new_index, .. } => {
+                out.entry(new_index.saturating_sub(1) as u32).or_insert(Kind::Deleted);
+            }
+            DiffOp::Equal { .. } => {}
+        }
+    }
+    out
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Side {
+    Same,
+    Changed,
+    Filler,
+}
+
+/// Both sides padded with filler lines so line N on the left lines up with
+/// line N on the right.
+pub fn align(old: &str, new: &str) -> (String, Vec<Side>, String, Vec<Side>) {
+    let ol: Vec<&str> = old.lines().collect();
+    let nl: Vec<&str> = new.lines().collect();
+    let (mut l, mut lk, mut r, mut rk) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for op in diff_lines(old, new).ops() {
+        let (o, olen, n, nlen, same) = match *op {
+            DiffOp::Equal { old_index, new_index, len } => (old_index, len, new_index, len, true),
+            DiffOp::Delete { old_index, old_len, new_index } => (old_index, old_len, new_index, 0, false),
+            DiffOp::Insert { old_index, new_index, new_len } => (old_index, 0, new_index, new_len, false),
+            DiffOp::Replace { old_index, old_len, new_index, new_len } => (old_index, old_len, new_index, new_len, false),
+        };
+        let kind = if same { Side::Same } else { Side::Changed };
+        for i in 0..olen.max(nlen) {
+            match ol.get(o + i).filter(|_| i < olen) {
+                Some(line) => {
+                    l.push(*line);
+                    lk.push(kind);
+                }
+                None => {
+                    l.push("");
+                    lk.push(Side::Filler);
+                }
+            }
+            match nl.get(n + i).filter(|_| i < nlen) {
+                Some(line) => {
+                    r.push(*line);
+                    rk.push(kind);
+                }
+                None => {
+                    r.push("");
+                    rk.push(Side::Filler);
+                }
+            }
+        }
+    }
+    (l.join("\n"), lk, r.join("\n"), rk)
+}
+
+pub struct DiffView {
+    pub root: gtk::Box,
+    pub key: (PathBuf, bool),
+    buffers: [sourceview5::Buffer; 2],
+}
+
+impl DiffView {
+    pub fn new(path: &Path, staged: bool, old: &str, new: &str, labels: (&str, &str), on_open: impl Fn() + 'static) -> Rc<DiffView> {
+        let (lt, lk, rt, rk) = align(old, new);
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        let lang = sourceview5::LanguageManager::default().guess_language(name.as_deref(), None::<&str>);
+
+        let make = |text: &str, kinds: &[Side], changed_color: &str| {
+            let buffer = sourceview5::Buffer::new(None);
+            buffer.set_language(lang.as_ref());
+            buffer.set_text(text);
+            let changed = gtk::TextTag::builder()
+                .paragraph_background_rgba(&gdk::RGBA::parse(changed_color).unwrap())
+                .build();
+            let filler = gtk::TextTag::builder()
+                .paragraph_background_rgba(&gdk::RGBA::new(0.5, 0.5, 0.5, 0.10))
+                .build();
+            buffer.tag_table().add(&changed);
+            buffer.tag_table().add(&filler);
+            for (i, k) in kinds.iter().enumerate() {
+                let tag = match k {
+                    Side::Same => continue,
+                    Side::Changed => &changed,
+                    Side::Filler => &filler,
+                };
+                if let Some(s) = buffer.iter_at_line(i as i32) {
+                    let mut e = s;
+                    e.forward_line();
+                    buffer.apply_tag(tag, &s, &e);
+                }
+            }
+            let view = sourceview5::View::with_buffer(&buffer);
+            view.set_editable(false);
+            view.set_monospace(true);
+            view.set_left_margin(8);
+            view.add_css_class("fern-editor");
+            let scrolled = gtk::ScrolledWindow::builder().child(&view).hexpand(true).vexpand(true).build();
+            (buffer, scrolled)
+        };
+        let first_change = rk.iter().position(|k| *k != Side::Same);
+        let (lb, ls) = make(&lt, &lk, "rgba(224,27,36,0.20)");
+        let (rb, rs) = make(&rt, &rk, "rgba(46,194,126,0.20)");
+        // Same line count on both sides, so one vertical adjustment keeps them in step.
+        rs.set_vadjustment(Some(&ls.vadjustment()));
+
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        header.add_css_class("fern-findbar");
+        let captions = gtk::Box::builder().homogeneous(true).hexpand(true).build();
+        let caption = |t: &str| {
+            let l = gtk::Label::builder().label(t).xalign(0.0).hexpand(true).build();
+            l.add_css_class("caption-heading");
+            l.add_css_class("dim-label");
+            l
+        };
+        captions.append(&caption(labels.0));
+        captions.append(&caption(labels.1));
+        header.append(&captions);
+        let open = gtk::Button::builder().icon_name("document-open-symbolic").tooltip_text("Open File").build();
+        open.add_css_class("flat");
+        open.connect_clicked(move |_| on_open());
+        header.append(&open);
+
+        let sides = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        sides.set_homogeneous(true);
+        sides.append(&ls);
+        sides.append(&rs);
+        ls.add_css_class("fern-diff-left");
+
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        root.append(&header);
+        root.append(&sides);
+        // Jump to the first change once the view has a size, like VS Code.
+        if let Some(line) = first_change {
+            let view = rs.child().and_downcast::<sourceview5::View>().unwrap();
+            let buffer = rb.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(mut iter) = buffer.iter_at_line(line as i32) {
+                    buffer.place_cursor(&iter);
+                    view.scroll_to_iter(&mut iter, 0.0, true, 0.0, 0.2);
+                }
+            });
+        }
+        
+        Rc::new(DiffView { root, key: (path.to_path_buf(), staged), buffers: [lb, rb] })
+    }
+
+    pub fn set_scheme(&self, id: &str) {
+        let scheme = sourceview5::StyleSchemeManager::default().scheme(id);
+        for b in &self.buffers {
+            b.set_style_scheme(scheme.as_ref());
+        }
+    }
+}
+
+mod imp {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct ChangeGutter {
+        pub lines: RefCell<HashMap<u32, Kind>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for ChangeGutter {
+        const NAME: &'static str = "FernChangeGutter";
+        type Type = super::ChangeGutter;
+        type ParentType = sourceview5::GutterRenderer;
+    }
+
+    impl ObjectImpl for ChangeGutter {
+        fn constructed(&self) {
+            self.parent_constructed();
+            self.obj().set_size_request(4, -1);
+        }
+    }
+
+    impl WidgetImpl for ChangeGutter {}
+
+    impl GutterRendererImpl for ChangeGutter {
+        fn snapshot_line(&self, snapshot: &gtk::Snapshot, lines: &sourceview5::GutterLines, line: u32) {
+            let Some(kind) = self.lines.borrow().get(&line).copied() else { return };
+            let (y, h) = lines.line_yrange(line, sourceview5::GutterRendererAlignmentMode::Cell);
+            let (color, rect) = match kind {
+                Kind::Added => ("#2ec27e", graphene::Rect::new(0.0, y as f32, 3.0, h as f32)),
+                Kind::Modified => ("#3584e4", graphene::Rect::new(0.0, y as f32, 3.0, h as f32)),
+                Kind::Deleted => ("#e01b24", graphene::Rect::new(0.0, (y + h) as f32 - 2.0, 4.0, 4.0)),
+            };
+            snapshot.append_color(&gdk::RGBA::parse(color).unwrap(), &rect);
+        }
+    }
+}
+
+glib::wrapper! {
+    pub struct ChangeGutter(ObjectSubclass<imp::ChangeGutter>)
+        @extends sourceview5::GutterRenderer, gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl ChangeGutter {
+    pub fn new() -> Self {
+        glib::Object::new()
+    }
+
+    pub fn set_lines(&self, lines: HashMap<u32, Kind>) {
+        self.imp().lines.replace(lines);
+        self.queue_draw();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn markers_cover_add_change_delete() {
+        let m = markers("a\nb\nc\nd\n", "a\nB\nc\nnew\n");
+        assert_eq!(m.get(&1), Some(&Kind::Modified));
+        assert!(matches!(m.get(&3), Some(Kind::Modified) | Some(Kind::Added)));
+        let m = markers("a\nb\nc\n", "a\nc\n");
+        assert_eq!(m.get(&0), Some(&Kind::Deleted));
+        let m = markers("a\n", "a\nb\n");
+        assert_eq!(m.get(&1), Some(&Kind::Added));
+    }
+
+    #[test]
+    fn aligned_sides_have_equal_length() {
+        let (l, lk, r, rk) = align("a\nb\nc\n", "a\nx\ny\nc\nd\n");
+        assert_eq!(lk.len(), rk.len());
+        assert_eq!(l.lines().count().max(lk.len()), r.lines().count().max(rk.len()));
+        assert!(lk.contains(&Side::Filler));
+    }
+}

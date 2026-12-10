@@ -1,0 +1,25 @@
+[package]
+name = "fern"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+adw = { version = "0.9.2", package = "libadwaita", features = ["v1_6"] }
+async-channel = "2.5.0"
+gtk = { version = "0.11.5", package = "gtk4", features = ["v4_16"] }
+ignore = "0.4.35"
+nucleo-matcher = "0.3.1"
+regex = "1.13.2"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+similar = "3.2.1"
+sourceview5 = { version = "0.11.3", features = ["v5_12"] }
+toml = "1.2.3"
+vte4 = "0.10.0"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

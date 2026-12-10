@@ -1,0 +1,312 @@
+//! The Settings tab (Ctrl+,) and its Keyboard Shortcuts view, in the spirit
+//! of VS Code's settings editor: searchable, applied as you change them.
+
+use crate::keymap::{self, BINDINGS, When};
+use crate::palette::Command;
+use crate::settings::Settings;
+use adw::prelude::*;
+use gtk::{glib, pango};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+pub type Change = Box<dyn FnOnce(&mut Settings)>;
+
+pub struct SettingsPage {
+    pub root: gtk::Box,
+    pub search: gtk::SearchEntry,
+    stack: gtk::Stack,
+    switcher_settings: gtk::ToggleButton,
+    switcher_keys: gtk::ToggleButton,
+}
+
+struct Searchable {
+    rows: RefCell<Vec<(gtk::Widget, adw::PreferencesGroup, String)>>,
+    groups: RefCell<Vec<adw::PreferencesGroup>>,
+}
+
+const THEMES: [(&str, &str); 3] = [("system", "Follow System"), ("light", "Light"), ("dark", "Dark")];
+const WHITESPACE: [(&str, &str); 3] = [("none", "None"), ("trailing", "Trailing"), ("all", "All")];
+const AUTO_SAVE: [(&str, &str); 3] = [("off", "Off"), ("after_delay", "After Delay"), ("focus_change", "On Focus Change")];
+
+impl SettingsPage {
+    pub fn new(s: &Settings, commands: &'static [Command], change: impl Fn(Change) + 'static, open_toml: impl Fn() + 'static) -> Rc<SettingsPage> {
+        let change: Rc<dyn Fn(Change)> = Rc::new(change);
+        let index = Rc::new(Searchable { rows: RefCell::default(), groups: RefCell::default() });
+
+        let search = gtk::SearchEntry::builder().placeholder_text("Search settings").hexpand(true).build();
+        let switcher_settings = gtk::ToggleButton::builder().label("Settings").active(true).build();
+        let switcher_keys = gtk::ToggleButton::builder().label("Keyboard Shortcuts").group(&switcher_settings).build();
+        let switcher = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        switcher.add_css_class("linked");
+        switcher.append(&switcher_settings);
+        switcher.append(&switcher_keys);
+        let toml = gtk::Button::builder().icon_name("text-x-generic-symbolic").tooltip_text("Open settings.toml").build();
+        toml.add_css_class("flat");
+        toml.connect_clicked(move |_| open_toml());
+        let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        top.append(&search);
+        top.append(&switcher);
+        top.append(&toml);
+
+        // ---- settings ----
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 24);
+        content.set_margin_top(12);
+        content.set_margin_bottom(32);
+
+        let group = |title: &str, description: Option<&str>| {
+            let g = adw::PreferencesGroup::builder().title(title).build();
+            if let Some(d) = description {
+                g.set_description(Some(d));
+            }
+            content.append(&g);
+            index.groups.borrow_mut().push(g.clone());
+            g
+        };
+        let add = |g: &adw::PreferencesGroup, row: &gtk::Widget, title: &str, subtitle: &str| {
+            g.add(row);
+            index.rows.borrow_mut().push((row.clone(), g.clone(), format!("{} {} {}", g.title(), title, subtitle).to_lowercase()));
+        };
+        let switch = |g: &adw::PreferencesGroup, title: &str, subtitle: &str, value: bool, set: fn(&mut Settings, bool)| {
+            let row = adw::SwitchRow::builder().title(title).subtitle(subtitle).active(value).build();
+            let c = change.clone();
+            row.connect_active_notify(move |r| {
+                let v = r.is_active();
+                c(Box::new(move |s| set(s, v)));
+            });
+            add(g, row.upcast_ref(), title, subtitle);
+        };
+        let spin = |g: &adw::PreferencesGroup, title: &str, subtitle: &str, value: u32, range: (f64, f64, f64), set: fn(&mut Settings, u32)| {
+            let row = adw::SpinRow::with_range(range.0, range.1, range.2);
+            row.set_title(title);
+            row.set_subtitle(subtitle);
+            row.set_value(value as f64);
+            let c = change.clone();
+            row.connect_value_notify(move |r| {
+                let v = r.value() as u32;
+                c(Box::new(move |s| set(s, v)));
+            });
+            add(g, row.upcast_ref(), title, subtitle);
+        };
+        let combo = |g: &adw::PreferencesGroup, title: &str, subtitle: &str, options: &[(&'static str, &'static str)], value: &str, set: fn(&mut Settings, String)| {
+            let labels: Vec<&str> = options.iter().map(|(_, l)| *l).collect();
+            let row = adw::ComboRow::builder().title(title).subtitle(subtitle).model(&gtk::StringList::new(&labels)).build();
+            row.set_selected(options.iter().position(|(k, _)| *k == value).unwrap_or(0) as u32);
+            let keys: Vec<&'static str> = options.iter().map(|(k, _)| *k).collect();
+            let c = change.clone();
+            row.connect_selected_notify(move |r| {
+                let v = keys.get(r.selected() as usize).unwrap_or(&keys[0]).to_string();
+                c(Box::new(move |s| set(s, v)));
+            });
+            add(g, row.upcast_ref(), title, subtitle);
+        };
+        let scheme = |g: &adw::PreferencesGroup, title: &str, subtitle: &str, value: &str, set: fn(&mut Settings, String)| {
+            let ids: Vec<String> = sourceview5::StyleSchemeManager::default().scheme_ids().iter().map(|s| s.to_string()).collect();
+            let names: Vec<String> = ids
+                .iter()
+                .map(|id| sourceview5::StyleSchemeManager::default().scheme(id).map(|s| s.name().to_string()).unwrap_or(id.clone()))
+                .collect();
+            let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+            let row = adw::ComboRow::builder().title(title).subtitle(subtitle).model(&gtk::StringList::new(&refs)).build();
+            row.set_selected(ids.iter().position(|i| i == value).unwrap_or(0) as u32);
+            let c = change.clone();
+            row.connect_selected_notify(move |r| {
+                if let Some(v) = ids.get(r.selected() as usize).cloned() {
+                    c(Box::new(move |s| set(s, v)));
+                }
+            });
+            add(g, row.upcast_ref(), title, subtitle);
+        };
+        let font = |g: &adw::PreferencesGroup, title: &str, subtitle: &str, value: &str, set: fn(&mut Settings, String)| {
+            let button = gtk::FontDialogButton::new(Some(gtk::FontDialog::builder().title(title).build()));
+            button.set_font_desc(&pango::FontDescription::from_string(value));
+            button.set_valign(gtk::Align::Center);
+            button.set_use_size(false);
+            let c = change.clone();
+            button.connect_font_desc_notify(move |b| {
+                if let Some(d) = b.font_desc() {
+                    let v = d.to_string();
+                    c(Box::new(move |s| set(s, v)));
+                }
+            });
+            let row = adw::ActionRow::builder().title(title).subtitle(subtitle).build();
+            row.add_suffix(&button);
+            add(g, row.upcast_ref(), title, subtitle);
+        };
+        let entry = |g: &adw::PreferencesGroup, title: &str, subtitle: &str, value: &str, set: fn(&mut Settings, String)| {
+            let row = adw::EntryRow::builder().title(format!("{title}{}", if subtitle.is_empty() { String::new() } else { format!(" ({subtitle})") })).text(value).show_apply_button(true).build();
+            let c = change.clone();
+            row.connect_apply(move |r| {
+                let v = r.text().to_string();
+                c(Box::new(move |s| set(s, v)));
+            });
+            add(g, row.upcast_ref(), title, subtitle);
+        };
+
+        let g = group("Appearance", None);
+        combo(&g, "Theme", "Light or dark interface", &THEMES, &s.theme, |s, v| s.theme = v);
+        scheme(&g, "Light Editor Theme", "Syntax colors in light mode", &s.editor_scheme_light, |s, v| s.editor_scheme_light = v);
+        scheme(&g, "Dark Editor Theme", "Syntax colors in dark mode", &s.editor_scheme_dark, |s, v| s.editor_scheme_dark = v);
+
+        let g = group("Editor", None);
+        font(&g, "Font", "Family and size of editor text", &s.font, |s, v| s.font = v);
+        spin(&g, "Tab Size", "Number of spaces a tab equals", s.tab_width, (1.0, 16.0, 1.0), |s, v| s.tab_width = v);
+        switch(&g, "Insert Spaces", "Insert spaces when pressing Tab", s.insert_spaces, |s, v| s.insert_spaces = v);
+        switch(&g, "Word Wrap", "Wrap long lines at the window edge (Alt+Z)", s.word_wrap, |s, v| s.word_wrap = v);
+        switch(&g, "Minimap", "Show a scaled outline of the file", s.minimap, |s, v| s.minimap = v);
+        switch(&g, "Line Numbers", "Show line numbers in the gutter", s.line_numbers, |s, v| s.line_numbers = v);
+        switch(&g, "Highlight Current Line", "", s.highlight_current_line, |s, v| s.highlight_current_line = v);
+        switch(&g, "Bracket Matching", "Highlight the matching bracket", s.bracket_matching, |s, v| s.bracket_matching = v);
+        combo(&g, "Render Whitespace", "Draw spaces and tabs", &WHITESPACE, &s.render_whitespace, |s, v| s.render_whitespace = v);
+        spin(&g, "Ruler", "Vertical line at this column, 0 hides it", s.ruler, (0.0, 200.0, 1.0), |s, v| s.ruler = v);
+
+        let g = group("Files", None);
+        combo(&g, "Auto Save", "Save edited files automatically", &AUTO_SAVE, &s.auto_save, |s, v| s.auto_save = v);
+        spin(&g, "Auto Save Delay", "Milliseconds after the last edit", s.auto_save_delay_ms, (100.0, 10000.0, 100.0), |s, v| s.auto_save_delay_ms = v);
+        switch(&g, "Format on Save", "Format with the language server when saving", s.format_on_save, |s, v| s.format_on_save = v);
+        switch(&g, "Trim Trailing Whitespace", "Remove trailing spaces when saving", s.trim_trailing_whitespace, |s, v| s.trim_trailing_whitespace = v);
+        switch(&g, "Insert Final Newline", "End files with a newline when saving", s.insert_final_newline, |s, v| s.insert_final_newline = v);
+        switch(&g, "Restore Session", "Reopen the last folder and files on start", s.restore_session, |s, v| s.restore_session = v);
+        entry(&g, "Exclude", "comma separated names", &s.exclude.join(", "), |s, v| {
+            s.exclude = v.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+        });
+
+        let g = group("Terminal", None);
+        font(&g, "Font", "Family and size of terminal text", &s.terminal_font, |s, v| s.terminal_font = v);
+        entry(&g, "Shell", "empty uses $SHELL", &s.terminal_shell, |s, v| s.terminal_shell = v);
+        spin(&g, "Scrollback", "Lines kept in each terminal", s.terminal_scrollback, (100.0, 1_000_000.0, 1000.0), |s, v| s.terminal_scrollback = v);
+
+        let g = group("Language Servers", Some("Command per LSP language id. A server starts when its program is on PATH; edits apply to newly opened files."));
+        for (lang, cmd) in &s.lsp {
+            let found = cmd.first().is_some_and(|p| glib::find_program_in_path(p).is_some());
+            let row = adw::EntryRow::builder().title(lang.as_str()).text(cmd.join(" ")).show_apply_button(true).build();
+            let icon = gtk::Image::from_icon_name(if found { "object-select-symbolic" } else { "dialog-warning-symbolic" });
+            icon.set_tooltip_text(Some(if found { "Found on PATH" } else { "Not found on PATH" }));
+            icon.add_css_class(if found { "success" } else { "warning" });
+            row.add_suffix(&icon);
+            let c = change.clone();
+            let lang = lang.clone();
+            row.connect_apply(move |r| {
+                let v: Vec<String> = r.text().split_whitespace().map(String::from).collect();
+                let lang = lang.clone();
+                c(Box::new(move |s| {
+                    s.lsp.insert(lang, v);
+                }));
+            });
+            add(&g, row.upcast_ref(), "language server", "");
+        }
+
+        let clamp = adw::Clamp::builder().maximum_size(760).child(&content).build();
+        let settings_scroll = gtk::ScrolledWindow::builder().child(&clamp).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
+
+        // ---- keyboard shortcuts ----
+        let keys_list = gtk::ListBox::new();
+        keys_list.add_css_class("boxed-list");
+        keys_list.set_selection_mode(gtk::SelectionMode::None);
+        let mut key_rows = Vec::new();
+        for b in BINDINGS {
+            let title = commands
+                .iter()
+                .find(|c| c.action == b.action)
+                .map(|c| c.title.to_string())
+                .unwrap_or_else(|| humanize(b.action));
+            let when = match b.when {
+                When::Global => "everywhere",
+                When::NotTerminal => "not in terminal",
+                When::Editor => "editor has focus",
+            };
+            let row = adw::ActionRow::builder().title(&title).subtitle(when).build();
+            let k = gtk::Label::new(Some(&keymap::label(b.keys)));
+            k.add_css_class("fern-keys");
+            row.add_suffix(&k);
+            keys_list.append(&row);
+            key_rows.push((row, format!("{title} {} {}", keymap::label(b.keys), b.keys).to_lowercase()));
+        }
+        let keys_box = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        keys_box.set_margin_top(12);
+        keys_box.set_margin_bottom(32);
+        let note = gtk::Label::builder()
+            .label("Fern uses VS Code's default keybindings. Ctrl+K starts a chord: press it, release, then press the second key.")
+            .wrap(true)
+            .xalign(0.0)
+            .build();
+        note.add_css_class("dim-label");
+        keys_box.append(&note);
+        keys_box.append(&keys_list);
+        let keys_clamp = adw::Clamp::builder().maximum_size(760).child(&keys_box).build();
+        let keys_scroll = gtk::ScrolledWindow::builder().child(&keys_clamp).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
+
+        let stack = gtk::Stack::new();
+        stack.add_named(&settings_scroll, Some("settings"));
+        stack.add_named(&keys_scroll, Some("keys"));
+
+        let header = adw::Clamp::builder().maximum_size(760).child(&top).build();
+        header.set_margin_top(12);
+        header.set_margin_bottom(6);
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        root.append(&header);
+        root.append(&stack);
+        root.add_css_class("fern-settings");
+        for w in [&settings_scroll, &keys_scroll] {
+            w.set_margin_start(12);
+            w.set_margin_end(12);
+        }
+        header.set_margin_start(12);
+        header.set_margin_end(12);
+
+        let page = Rc::new(SettingsPage { root, search, stack, switcher_settings, switcher_keys });
+        let st = page.stack.clone();
+        let sr = page.search.clone();
+        page.switcher_settings.connect_toggled(move |b| {
+            if b.is_active() {
+                st.set_visible_child_name("settings");
+                sr.set_placeholder_text(Some("Search settings"));
+                sr.set_text("");
+            }
+        });
+        let st = page.stack.clone();
+        let sr = page.search.clone();
+        page.switcher_keys.connect_toggled(move |b| {
+            if b.is_active() {
+                st.set_visible_child_name("keys");
+                sr.set_placeholder_text(Some("Search keybindings"));
+                sr.set_text("");
+            }
+        });
+        let stack = page.stack.clone();
+        page.search.connect_search_changed(move |e| {
+            let q = e.text().to_lowercase();
+            if stack.visible_child_name().as_deref() == Some("keys") {
+                for (row, text) in &key_rows {
+                    row.set_visible(q.is_empty() || q.split_whitespace().all(|w| text.contains(w)));
+                }
+                return;
+            }
+            for (row, _, text) in index.rows.borrow().iter() {
+                row.set_visible(q.is_empty() || q.split_whitespace().all(|w| text.contains(w)));
+            }
+            for g in index.groups.borrow().iter() {
+                let any = index.rows.borrow().iter().any(|(r, gg, _)| gg == g && r.is_visible());
+                g.set_visible(any);
+            }
+        });
+        page
+    }
+
+    pub fn show_shortcuts(&self) {
+        self.switcher_keys.set_active(true);
+        self.search.grab_focus();
+    }
+
+    pub fn show_settings(&self) {
+        self.switcher_settings.set_active(true);
+        self.search.grab_focus();
+    }
+}
+
+fn humanize(action: &str) -> String {
+    let mut s = action.replace('-', " ");
+    if let Some(f) = s.get_mut(0..1) {
+        f.make_ascii_uppercase();
+    }
+    s
+}

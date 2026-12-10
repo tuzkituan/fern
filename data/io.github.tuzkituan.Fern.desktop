@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Fern
+Comment=Code editor for GNOME
+Exec=fern %U
+Icon=io.github.tuzkituan.Fern
+Terminal=false
+Type=Application
+Categories=Development;TextEditor;GTK;
+MimeType=text/plain;inode/directory;
+StartupNotify=true

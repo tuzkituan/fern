@@ -1,0 +1,2242 @@
+//! The workbench: activity bar, sidebar, editor tabs, bottom panel and
+//! status bar, plus every window action.
+
+use crate::editor::Editor;
+use crate::diff::DiffView;
+use crate::explorer::{Explorer, toast};
+use crate::git::{self, ScmPanel};
+use crate::keymap::{self, Keymap};
+use crate::settings_page::{Change, SettingsPage};
+use crate::lsp::{self, Lsp, providers};
+use crate::palette::{self, Command};
+use crate::search::SearchPanel;
+use crate::settings::Settings;
+use crate::terminal::Terminals;
+use adw::prelude::*;
+use gtk::{gio, glib};
+use serde_json::{Value, json};
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+pub const COMMANDS: &[Command] = &[
+    Command { title: "File: New Untitled File", action: "new-file" },
+    Command { title: "File: Open File…", action: "open-file" },
+    Command { title: "File: Open Folder…", action: "open-folder" },
+    Command { title: "File: Open Recent…", action: "open-recent" },
+    Command { title: "File: Save", action: "save" },
+    Command { title: "File: Save As…", action: "save-as" },
+    Command { title: "File: Save All", action: "save-all" },
+    Command { title: "View: Close Editor", action: "close-tab" },
+    Command { title: "View: Close All Editors", action: "close-all" },
+    Command { title: "View: Reopen Closed Editor", action: "reopen-closed" },
+    Command { title: "View: Open Next Editor", action: "next-tab" },
+    Command { title: "View: Open Previous Editor", action: "prev-tab" },
+    Command { title: "Go to File…", action: "quick-open" },
+    Command { title: "Go to Line/Column…", action: "goto-line" },
+    Command { title: "Go to Symbol in Editor…", action: "goto-symbol" },
+    Command { title: "Go to Definition", action: "goto-definition" },
+    Command { title: "Go to Next Problem", action: "next-problem" },
+    Command { title: "Go to Previous Problem", action: "prev-problem" },
+    Command { title: "Go to Bracket", action: "jump-to-bracket" },
+    Command { title: "Show All Commands", action: "command-palette" },
+    Command { title: "Find", action: "find" },
+    Command { title: "Replace", action: "replace" },
+    Command { title: "Find Next", action: "find-next" },
+    Command { title: "Find Previous", action: "find-prev" },
+    Command { title: "Search: Find in Files", action: "show-search" },
+    Command { title: "Search: Replace in Files", action: "replace-in-files" },
+    Command { title: "Toggle Line Comment", action: "toggle-comment" },
+    Command { title: "Add Line Comment", action: "add-comment" },
+    Command { title: "Remove Line Comment", action: "remove-comment" },
+    Command { title: "Delete Line", action: "delete-line" },
+    Command { title: "Insert Line Below", action: "insert-line-below" },
+    Command { title: "Insert Line Above", action: "insert-line-above" },
+    Command { title: "Move Line Up", action: "move-line-up" },
+    Command { title: "Move Line Down", action: "move-line-down" },
+    Command { title: "Copy Line Up", action: "copy-line-up" },
+    Command { title: "Copy Line Down", action: "copy-line-down" },
+    Command { title: "Expand Line Selection", action: "select-line" },
+    Command { title: "Add Selection to Next Find Match", action: "select-next-match" },
+    Command { title: "Indent Line", action: "indent" },
+    Command { title: "Outdent Line", action: "outdent" },
+    Command { title: "Trim Trailing Whitespace", action: "trim-whitespace" },
+    Command { title: "Format Document", action: "format" },
+    Command { title: "Rename Symbol", action: "rename" },
+    Command { title: "Trigger Suggest", action: "complete" },
+    Command { title: "Redo", action: "redo" },
+    Command { title: "View: Toggle Primary Side Bar Visibility", action: "toggle-sidebar" },
+    Command { title: "View: Toggle Panel Visibility", action: "toggle-panel" },
+    Command { title: "View: Toggle Terminal", action: "toggle-terminal" },
+    Command { title: "Terminal: Create New Terminal", action: "new-terminal" },
+    Command { title: "View: Show Explorer", action: "show-explorer" },
+    Command { title: "View: Show Source Control", action: "show-scm" },
+    Command { title: "View: Show Problems", action: "show-problems" },
+    Command { title: "View: Toggle Minimap", action: "toggle-minimap" },
+    Command { title: "View: Toggle Word Wrap", action: "toggle-wrap" },
+    Command { title: "View: Zoom In", action: "zoom-in" },
+    Command { title: "View: Zoom Out", action: "zoom-out" },
+    Command { title: "View: Reset Zoom", action: "zoom-reset" },
+    Command { title: "Preferences: Open Settings", action: "settings" },
+    Command { title: "Preferences: Open Settings (TOML)", action: "settings-toml" },
+    Command { title: "Preferences: Keyboard Shortcuts", action: "shortcuts" },
+    Command { title: "Preferences: Color Theme", action: "color-theme" },
+    Command { title: "Git: Checkout to…", action: "checkout" },
+    Command { title: "Git: Pull", action: "git-pull" },
+    Command { title: "Git: Push", action: "git-push" },
+    Command { title: "Git: Fetch", action: "git-fetch" },
+    Command { title: "Git: Commit", action: "git-commit" },
+    Command { title: "File: Refresh Explorer", action: "refresh" },
+    Command { title: "Help: About", action: "about" },
+];
+
+const CSS: &str = "
+.fern-activitybar { background-color: var(--fern-bg); border-right: 1px solid var(--fern-line); padding: 6px 0; }
+.fern-activitybar button { min-width: 36px; min-height: 36px; margin: 2px 6px; border-radius: 8px; }
+.fern-activitybar button.active { background-color: alpha(var(--accent-bg-color), 0.18); color: var(--accent-color); }
+.fern-sidebar { background-color: var(--fern-bg); }
+.fern-sidebar list, .fern-sidebar listview { background: transparent; }
+.fern-headerbar { background-color: var(--fern-bg); box-shadow: inset 0 -1px var(--fern-line); }
+.fern-body { background-color: var(--fern-bg); }
+.fern-body paned > separator { background: var(--fern-line); min-width: 1px; min-height: 1px; }
+.fern-sidebar-header { padding: 6px 6px 6px 14px; min-height: 30px; }
+.fern-sidebar-header .heading { font-size: 0.8em; letter-spacing: 0.06em; }
+.fern-panel { background-color: var(--fern-bg); }
+.fern-panel-header { padding: 2px 6px; }
+.fern-statusbar { padding: 0 6px; background-color: var(--fern-bg); border-top: 1px solid var(--fern-line); font-size: 0.85em; }
+.fern-statusbar button { padding: 0 8px; min-height: 22px; border-radius: 4px; font-weight: normal; }
+.fern-findbar { padding: 6px; background-color: var(--fern-bg); border-bottom: 1px solid var(--fern-line); }
+.fern-minimap { border-left: 1px solid var(--fern-line); }
+.fern-tabbar, .fern-tabbar > revealer > box { background-color: var(--fern-bg); box-shadow: inset 0 -1px var(--fern-line); }
+.fern-diff-left { border-right: 1px solid var(--fern-line); }
+.fern-settings { background-color: var(--fern-bg); }
+.fern-badge { background-color: var(--accent-bg-color); color: var(--accent-fg-color); border-radius: 99px; font-size: 0.7em; font-weight: bold; min-width: 14px; padding: 0 3px; margin: 4px 6px; }
+.fern-count { background-color: alpha(currentColor, 0.15); border-radius: 99px; font-size: 0.8em; min-width: 18px; padding: 0 4px; }
+.fern-row-button { min-width: 24px; min-height: 24px; padding: 0; }
+.fern-git-letter { font-weight: bold; font-size: 0.85em; min-width: 14px; margin-right: 6px; }
+.fern-git-added { color: var(--success-color); }
+.fern-git-modified { color: var(--warning-color); }
+.fern-git-deleted { color: var(--error-color); }
+.fern-git-renamed { color: var(--accent-color); }
+.fern-git-conflict { color: var(--error-color); }
+.fern-strike { text-decoration: line-through; }
+.fern-commit-message { background: transparent; }
+.fern-diff-left { border-right: 1px solid var(--border-color); }
+.fern-keys { font-size: 0.85em; opacity: 0.7; }
+.fern-find { background-color: var(--popover-bg-color); border-radius: 10px; padding: 4px; margin: 6px 18px 0 0; box-shadow: 0 2px 8px rgba(0,0,0,0.25), 0 0 0 1px var(--border-color); }
+.fern-find button { min-width: 26px; min-height: 26px; padding: 0 4px; }
+.fern-find entry { min-height: 28px; }
+.fern-statusbar .fern-message { font-style: italic; }
+.fern-start-keys { font-family: monospace; padding: 1px 6px; border-radius: 5px; background-color: alpha(currentColor, 0.08); }
+";
+
+struct StatusBar {
+    widget: gtk::Box,
+    branch: gtk::Button,
+    problems: gtk::Button,
+    lsp: gtk::Label,
+    position: gtk::Button,
+    indent: gtk::Label,
+    eol: gtk::Label,
+    language: gtk::Label,
+    utf8: gtk::Label,
+    message: gtk::Label,
+}
+
+pub struct Workbench {
+    pub window: adw::ApplicationWindow,
+    title: adw::WindowTitle,
+    tabs: adw::TabView,
+    editor_stack: gtk::Stack,
+    editors: RefCell<Vec<Rc<Editor>>>,
+    sidebar: gtk::Box,
+    sidebar_stack: gtk::Stack,
+    activity: Vec<(String, gtk::Button)>,
+    explorer: Rc<Explorer>,
+    search: Rc<SearchPanel>,
+    scm: Rc<ScmPanel>,
+    scm_badge: gtk::Label,
+    diffs: RefCell<Vec<Rc<DiffView>>>,
+    git_head: RefCell<Option<String>>,
+    panel: gtk::Box,
+    panel_stack: gtk::Stack,
+    panel_buttons: Vec<(String, gtk::ToggleButton)>,
+    v_paned: gtk::Paned,
+    h_paned: gtk::Paned,
+    terminals: Rc<Terminals>,
+    problems: gtk::ListBox,
+    problem_rows: RefCell<Vec<(PathBuf, i32, i32)>>,
+    problems_timer: RefCell<Option<glib::SourceId>>,
+    status: StatusBar,
+    settings: RefCell<Settings>,
+    lsp: Rc<Lsp>,
+    workspace: RefCell<Option<PathBuf>>,
+    files: RefCell<Option<Rc<Vec<String>>>>,
+    untitled: Cell<u32>,
+    css: gtk::CssProvider,
+    zoom: Cell<i32>,
+    force_close: Cell<bool>,
+    settings_page: RefCell<Option<Rc<SettingsPage>>>,
+    settings_save: RefCell<Option<glib::SourceId>>,
+    closed: RefCell<Vec<PathBuf>>,
+    recent: RefCell<Vec<PathBuf>>,
+    closing_all: Cell<bool>,
+}
+
+fn session_path() -> PathBuf {
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| glib::home_dir().join(".local/state"));
+    state.join("fern").join("session.json")
+}
+
+fn flat_button(icon: &str, tip: &str) -> gtk::Button {
+    let b = gtk::Button::builder().icon_name(icon).tooltip_text(tip).build();
+    b.add_css_class("flat");
+    b
+}
+
+impl Workbench {
+    pub fn new(app: &adw::Application) -> Rc<Workbench> {
+        let style = gtk::CssProvider::new();
+        style.load_from_string(CSS);
+        let display = gtk::gdk::Display::default().unwrap();
+        gtk::style_context_add_provider_for_display(&display, &style, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        let css = gtk::CssProvider::new();
+        gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+
+        let (settings, settings_error) = Settings::load();
+
+        // ---- header bar ----
+        let title = adw::WindowTitle::new("Fern", "");
+        let title_button = gtk::Button::builder()
+            .child(&title)
+            .action_name("win.quick-open")
+            .tooltip_text("Go to File (Ctrl+P), Show All Commands (Ctrl+Shift+P)")
+            .build();
+        title_button.add_css_class("flat");
+        let header = adw::HeaderBar::builder().title_widget(&title_button).build();
+        header.add_css_class("fern-headerbar");
+        let sidebar_toggle = gtk::ToggleButton::builder()
+            .icon_name("sidebar-show-symbolic")
+            .tooltip_text("Toggle Primary Side Bar (Ctrl+B)")
+            .build();
+        header.pack_start(&sidebar_toggle);
+        let open_button = flat_button("document-open-symbolic", "Open File (Ctrl+O)");
+        open_button.set_action_name(Some("win.open-file"));
+        header.pack_start(&open_button);
+
+        let menu = gio::Menu::new();
+        let section = |items: &[(&str, &str)]| {
+            let m = gio::Menu::new();
+            for (label, action) in items {
+                let item = gio::MenuItem::new(Some(label), Some(action));
+                // Show the VS Code key next to the item; the keymap does the work.
+                if let Some(keys) = keymap::keys_for(action.trim_start_matches("win.")).filter(|k| !k.contains(' ')) {
+                    item.set_attribute_value("accel", Some(&to_accel(keys).to_variant()));
+                }
+                m.append_item(&item);
+            }
+            m
+        };
+        menu.append_section(None, &section(&[("New File", "win.new-file"), ("Open File…", "win.open-file"), ("Open Folder…", "win.open-folder"), ("Open Recent…", "win.open-recent")]));
+        menu.append_section(None, &section(&[("Save", "win.save"), ("Save As…", "win.save-as"), ("Save All", "win.save-all")]));
+        menu.append_section(None, &section(&[("Command Palette", "win.command-palette"), ("New Terminal", "win.new-terminal")]));
+        menu.append_section(None, &section(&[("Settings", "win.settings"), ("Keyboard Shortcuts", "win.shortcuts"), ("Color Theme", "win.color-theme")]));
+        menu.append_section(None, &section(&[("About Fern", "win.about")]));
+        let menu_button = gtk::MenuButton::builder().icon_name("open-menu-symbolic").menu_model(&menu).primary(true).build();
+        header.pack_end(&menu_button);
+        let palette_button = flat_button("system-search-symbolic", "Command Palette (Ctrl+Shift+P)");
+        palette_button.set_action_name(Some("win.command-palette"));
+        header.pack_end(&palette_button);
+
+        // ---- activity bar + sidebar ----
+        let explorer = Explorer::new();
+        let search = SearchPanel::new();
+        let scm = ScmPanel::new();
+        let sidebar_stack = gtk::Stack::new();
+        sidebar_stack.add_named(&explorer.widget, Some("explorer"));
+        sidebar_stack.add_named(&search.widget, Some("search"));
+        sidebar_stack.add_named(&scm.widget, Some("scm"));
+        let sidebar = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        sidebar.add_css_class("fern-sidebar");
+        sidebar.set_width_request(180);
+        sidebar.append(&sidebar_stack);
+
+        let activity_bar = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        activity_bar.add_css_class("fern-activitybar");
+        let mut activity = Vec::new();
+        let scm_badge = gtk::Label::builder().halign(gtk::Align::End).valign(gtk::Align::End).can_target(false).visible(false).build();
+        scm_badge.add_css_class("fern-badge");
+        for (name, icon, tip) in [
+            ("explorer", "folder-symbolic", "Explorer (Ctrl+Shift+E)"),
+            ("search", "edit-find-symbolic", "Search (Ctrl+Shift+F)"),
+            ("scm", "fern-git-symbolic", "Source Control (Ctrl+Shift+G)"),
+        ] {
+            let b = flat_button(icon, tip);
+            if name == "scm" {
+                let overlay = gtk::Overlay::builder().child(&b).build();
+                overlay.add_overlay(&scm_badge);
+                activity_bar.append(&overlay);
+            } else {
+                activity_bar.append(&b);
+            }
+            activity.push((name.to_string(), b));
+        }
+        let spacer = gtk::Box::builder().vexpand(true).build();
+        activity_bar.append(&spacer);
+        let settings_button = flat_button("emblem-system-symbolic", "Manage (Ctrl+,)");
+        settings_button.set_action_name(Some("win.settings"));
+        activity_bar.append(&settings_button);
+
+        // ---- editors ----
+        let tabs = adw::TabView::new();
+        tabs.set_vexpand(true);
+        let tab_bar = adw::TabBar::builder().view(&tabs).autohide(false).expand_tabs(false).build();
+        tab_bar.add_css_class("fern-tabbar");
+        let editors_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        editors_box.append(&tab_bar);
+        editors_box.append(&tabs);
+        // VS Code style start page: commands on the left, keys on the right.
+        let hints = gtk::Grid::builder().column_spacing(16).row_spacing(8).halign(gtk::Align::Center).build();
+        for (i, (label, action)) in [
+            ("Show All Commands", "command-palette"),
+            ("Go to File", "quick-open"),
+            ("Open Folder", "open-folder"),
+            ("Open Recent", "open-recent"),
+            ("Toggle Terminal", "toggle-terminal"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let l = gtk::Label::builder().label(*label).halign(gtk::Align::End).build();
+            l.add_css_class("dim-label");
+            let k = gtk::Label::builder().label(keymap::keys_for(action).map(keymap::label).unwrap_or_default()).halign(gtk::Align::Start).build();
+            k.add_css_class("fern-start-keys");
+            hints.attach(&l, 0, i as i32, 1, 1);
+            hints.attach(&k, 1, i as i32, 1, 1);
+        }
+        let empty = adw::StatusPage::builder()
+            .icon_name("text-editor-symbolic")
+            .title("Fern")
+            .child(&hints)
+            .vexpand(true)
+            .build();
+        let editor_stack = gtk::Stack::new();
+        editor_stack.add_named(&empty, Some("empty"));
+        editor_stack.add_named(&editors_box, Some("tabs"));
+
+        // ---- bottom panel ----
+        let terminals = Terminals::new();
+        let problems = gtk::ListBox::new();
+        problems.add_css_class("navigation-sidebar");
+        let problems_scroll = gtk::ScrolledWindow::builder().child(&problems).vexpand(true).build();
+        let problems_empty = adw::StatusPage::builder()
+            .icon_name("emblem-ok-symbolic")
+            .title("No Problems")
+            .build();
+        problems_empty.add_css_class("compact");
+        let problems_stack = gtk::Stack::new();
+        problems_stack.add_named(&problems_empty, Some("empty"));
+        problems_stack.add_named(&problems_scroll, Some("list"));
+
+        let panel_stack = gtk::Stack::new();
+        panel_stack.add_named(&terminals.widget, Some("terminal"));
+        panel_stack.add_named(&problems_stack, Some("problems"));
+        let panel_header = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        panel_header.add_css_class("fern-panel-header");
+        let mut panel_buttons = Vec::new();
+        let mut group: Option<gtk::ToggleButton> = None;
+        for (name, label) in [("terminal", "Terminal"), ("problems", "Problems")] {
+            let b = gtk::ToggleButton::builder().label(label).build();
+            b.add_css_class("flat");
+            b.set_group(group.as_ref());
+            group.get_or_insert(b.clone());
+            panel_header.append(&b);
+            panel_buttons.push((name.to_string(), b));
+        }
+        panel_header.append(&gtk::Box::builder().hexpand(true).build());
+        let new_term = flat_button("list-add-symbolic", "New Terminal (Ctrl+Shift+`)");
+        let kill_term = flat_button("user-trash-symbolic", "Kill Terminal");
+        new_term.set_action_name(Some("win.new-terminal"));
+        panel_header.append(&new_term);
+        panel_header.append(&kill_term);
+        let close_panel = flat_button("window-close-symbolic", "Close Panel (Ctrl+J)");
+        close_panel.set_action_name(Some("win.toggle-panel"));
+        panel_header.append(&close_panel);
+        let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        panel.add_css_class("fern-panel");
+        panel.set_height_request(120);
+        let tv = terminals.view.clone();
+        kill_term.connect_clicked(move |_| {
+            if let Some(p) = tv.selected_page() {
+                tv.close_page(&p);
+            }
+        });
+        let term_widgets: [gtk::Widget; 2] = [new_term.clone().upcast(), kill_term.clone().upcast()];
+        panel_stack.connect_visible_child_name_notify(move |st| {
+            let on = st.visible_child_name().as_deref() == Some("terminal");
+            for w in &term_widgets {
+                w.set_visible(on);
+            }
+        });
+        panel.append(&panel_header);
+        panel.append(&panel_stack);
+        panel.set_visible(false);
+
+        let v_paned = gtk::Paned::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .start_child(&editor_stack)
+            .end_child(&panel)
+            .resize_end_child(false)
+            .shrink_end_child(false)
+            .shrink_start_child(false)
+            .wide_handle(false)
+            .build();
+        let h_paned = gtk::Paned::builder()
+            .start_child(&sidebar)
+            .end_child(&v_paned)
+            .resize_start_child(false)
+            .shrink_start_child(false)
+            .shrink_end_child(false)
+            .position(260)
+            .hexpand(true)
+            .build();
+        let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        body.add_css_class("fern-body");
+        body.append(&activity_bar);
+        body.append(&h_paned);
+
+        // ---- status bar ----
+        let status = Self::status_bar();
+
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        content.append(&body);
+        content.append(&status.widget);
+        body.set_vexpand(true);
+        let toasts = adw::ToastOverlay::new();
+        toasts.set_child(Some(&content));
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&header);
+        toolbar.set_content(Some(&toasts));
+
+        let window = adw::ApplicationWindow::builder()
+            .application(app)
+            .default_width(1280)
+            .default_height(820)
+            .content(&toolbar)
+            .title("Fern")
+            .icon_name("io.github.tuzkituan.Fern")
+            .build();
+        window.add_css_class("fern");
+
+        let wb = Rc::new(Workbench {
+            window,
+            title,
+            tabs,
+            editor_stack,
+            editors: RefCell::default(),
+            sidebar,
+            sidebar_stack,
+            activity,
+            explorer,
+            search,
+            scm,
+            scm_badge,
+            diffs: RefCell::default(),
+            git_head: RefCell::default(),
+            panel,
+            panel_stack,
+            panel_buttons,
+            v_paned,
+            h_paned,
+            terminals,
+            problems,
+            problem_rows: RefCell::default(),
+            problems_timer: RefCell::default(),
+            status,
+            settings: RefCell::new(settings),
+            lsp: Lsp::new(),
+            workspace: RefCell::default(),
+            files: RefCell::default(),
+            untitled: Cell::new(0),
+            css,
+            zoom: Cell::new(0),
+            force_close: Cell::new(false),
+            settings_page: RefCell::default(),
+            settings_save: RefCell::default(),
+            closed: RefCell::default(),
+            recent: RefCell::default(),
+            closing_all: Cell::new(false),
+        });
+
+        sidebar_toggle.bind_property("active", &wb.sidebar, "visible").bidirectional().sync_create().build();
+        sidebar_toggle.set_active(true);
+        wb.setup_actions(app);
+        wb.connect_signals();
+        wb.apply_settings();
+        wb.show_sidebar_page("explorer");
+        wb.update_status();
+        if let Some(e) = settings_error {
+            wb.toast(&format!("Settings file has an error, using defaults: {e}"));
+        }
+        wb
+    }
+
+    fn status_bar() -> StatusBar {
+        let widget = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        widget.add_css_class("fern-statusbar");
+        let label = || {
+            let l = gtk::Label::new(None);
+            l.set_margin_start(8);
+            l.set_margin_end(8);
+            l
+        };
+        let branch = gtk::Button::builder().action_name("win.checkout").tooltip_text("Checkout Branch").visible(false).build();
+        branch.add_css_class("flat");
+        let problems = gtk::Button::builder().label("0 errors, 0 warnings").action_name("win.show-problems").build();
+        problems.add_css_class("flat");
+        let lsp = label();
+        lsp.add_css_class("dim-label");
+        // Long progress text must never widen the window.
+        lsp.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        lsp.set_hexpand(true);
+        lsp.set_xalign(0.0);
+        lsp.set_width_chars(1);
+        let message = label();
+        message.add_css_class("fern-message");
+        message.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        let position = gtk::Button::builder().action_name("win.goto-line").tooltip_text("Go to Line").build();
+        position.add_css_class("flat");
+        let indent = label();
+        let eol = label();
+        let language = label();
+        widget.append(&branch);
+        widget.append(&problems);
+        widget.append(&lsp);
+        widget.append(&message);
+        widget.append(&position);
+        widget.append(&indent);
+        let utf8 = label();
+        utf8.set_text("UTF-8");
+        widget.append(&utf8);
+        widget.append(&eol);
+        widget.append(&language);
+        StatusBar { widget, branch, problems, lsp, position, indent, eol, language, utf8, message }
+    }
+
+    fn setup_actions(self: &Rc<Self>, _app: &adw::Application) {
+        let mut names: Vec<&str> = COMMANDS.iter().map(|c| c.action).collect();
+        names.extend(keymap::BINDINGS.iter().map(|b| b.action));
+        names.sort();
+        names.dedup();
+        for name in names {
+            let action = gio::SimpleAction::new(name, None);
+            let w = Rc::downgrade(self);
+            action.connect_activate(move |a, _| {
+                if let Some(wb) = w.upgrade() {
+                    wb.run_action(a.name().as_str());
+                }
+            });
+            self.window.add_action(&action);
+        }
+        let w = Rc::downgrade(self);
+        let w2 = Rc::downgrade(self);
+        let w3 = Rc::downgrade(self);
+        Keymap::install(
+            &self.window,
+            move || {
+                let Some(wb) = w.upgrade() else { return keymap::Context { in_terminal: false, in_editor: false } };
+                let focus = gtk::prelude::GtkWindowExt::focus(&wb.window);
+                let in_terminal = focus.as_ref().is_some_and(|f| f.is::<vte4::Terminal>() || f.ancestor(vte4::Terminal::static_type()).is_some());
+                let in_editor = match (&focus, wb.active_editor()) {
+                    (Some(f), Some(e)) => f == e.view.upcast_ref::<gtk::Widget>(),
+                    _ => false,
+                };
+                keymap::Context { in_terminal, in_editor }
+            },
+            move |action| w2.upgrade().is_some_and(|wb| wb.run_action(action)),
+            move |text| {
+                if let Some(wb) = w3.upgrade() {
+                    wb.status.message.set_text(text.as_deref().unwrap_or(""));
+                }
+            },
+        );
+    }
+
+    /// Runs a command. Returns false when it does not apply here (an editor
+    /// command with no editor, Ctrl+C with a selection), so the key falls
+    /// through to the focused widget.
+    fn run_action(self: &Rc<Self>, name: &str) -> bool {
+        let editor = self.active_editor();
+        // Editor commands need an editor.
+        let editor_cmds = [
+            "toggle-comment", "add-comment", "remove-comment", "delete-line", "insert-line-below", "insert-line-above",
+            "move-line-up", "move-line-down", "copy-line-up", "copy-line-down", "select-line", "select-next-match",
+            "indent", "outdent", "jump-to-bracket", "cut-line", "copy-line", "redo", "trim-whitespace", "format",
+            "rename", "complete", "find", "replace", "find-next", "find-prev", "goto-symbol", "goto-definition",
+            "next-problem", "prev-problem", "save", "save-as",
+        ];
+        if editor_cmds.contains(&name) && editor.is_none() {
+            return false;
+        }
+        if let Some(e) = &editor {
+            let handled = match name {
+                "toggle-comment" => { e.comment_lines(None); true }
+                "add-comment" => { e.comment_lines(Some(true)); true }
+                "remove-comment" => { e.comment_lines(Some(false)); true }
+                "delete-line" => { e.delete_line(); true }
+                "insert-line-below" => { e.insert_line(true); true }
+                "insert-line-above" => { e.insert_line(false); true }
+                "move-line-up" => { e.shift_lines(false, false); true }
+                "move-line-down" => { e.shift_lines(true, false); true }
+                "copy-line-up" => { e.shift_lines(false, true); true }
+                "copy-line-down" => { e.shift_lines(true, true); true }
+                "select-line" => { e.select_line(); true }
+                "select-next-match" => { e.select_next_match(); true }
+                "indent" => { e.indent(true); true }
+                "outdent" => { e.indent(false); true }
+                "jump-to-bracket" => { e.jump_to_bracket(); true }
+                "cut-line" => return e.cut_or_copy_line(true),
+                "copy-line" => return e.cut_or_copy_line(false),
+                "redo" => { e.redo(); true }
+                "trim-whitespace" => { e.trim_trailing_whitespace(); true }
+                "find-next" => { e.find_step(true); true }
+                "find-prev" => { e.find_step(false); true }
+                _ => false,
+            };
+            if handled {
+                return true;
+            }
+        }
+        if let Some(n) = name.strip_prefix("tab-").and_then(|n| n.parse::<i32>().ok()) {
+            if n <= self.tabs.n_pages() {
+                self.tabs.set_selected_page(&self.tabs.nth_page(n - 1));
+            }
+            return true;
+        }
+        match name {
+            "new-file" => {
+                self.new_editor();
+            }
+            "open-file" => self.choose_file(),
+            "open-folder" => self.choose_folder(),
+            "save" => {
+                if let Some(e) = editor {
+                    self.save(&e, false);
+                }
+            }
+            "save-as" => {
+                if let Some(e) = editor {
+                    self.save(&e, true);
+                }
+            }
+            "save-all" => {
+                for e in self.editors.borrow().clone() {
+                    if e.is_dirty() && e.path.borrow().is_some() {
+                        self.save(&e, false);
+                    }
+                }
+            }
+            "close-tab" => {
+                if let Some(page) = self.tabs.selected_page() {
+                    self.tabs.close_page(&page);
+                }
+            }
+            "find" | "replace" => {
+                if let Some(e) = editor {
+                    e.show_find(name == "replace");
+                }
+            }
+            "goto-line" => self.palette(":"),
+            "quick-open" => self.palette(""),
+            "command-palette" => self.palette(">"),
+            "goto-definition" => self.goto_definition(),
+            "goto-symbol" => self.goto_symbol(),
+            "next-problem" => self.step_problem(true),
+            "prev-problem" => self.step_problem(false),
+            "format" => {
+                if let Some(e) = editor {
+                    self.format(&e, None);
+                }
+            }
+            "rename" => self.rename_symbol(),
+            "open-recent" => self.open_recent(),
+            "close-all" => self.close_all(),
+            "reopen-closed" => {
+                let path = self.closed.borrow_mut().pop();
+                if let Some(p) = path {
+                    self.open_file(&p);
+                }
+            }
+            "replace-in-files" => {
+                self.show_sidebar_page("search");
+                self.search.show_replace(true);
+                self.search.entry.grab_focus();
+            }
+            "git-commit" => {
+                self.show_sidebar_page("scm");
+                self.scm.focus_message();
+            }
+            "color-theme" => self.pick_color_theme(),
+            "settings-toml" => {
+                self.open_file(&Settings::path());
+            }
+            "complete" => {
+                if let Some(e) = editor {
+                    sourceview5::prelude::ViewExt::completion(&e.view).show();
+                }
+            }
+            "toggle-sidebar" => self.sidebar.set_visible(!self.sidebar.is_visible()),
+            "toggle-panel" => {
+                let show = !self.panel.is_visible();
+                self.show_panel(show);
+                if show && self.panel_stack.visible_child_name().as_deref() == Some("terminal") {
+                    self.ensure_terminal();
+                }
+            }
+            "toggle-terminal" => {
+                let on_terminal = self.panel_stack.visible_child_name().as_deref() == Some("terminal");
+                if self.panel.is_visible() && on_terminal {
+                    self.show_panel(false);
+                } else {
+                    self.show_panel_page("terminal");
+                    self.ensure_terminal();
+                    self.terminals.focus();
+                }
+            }
+            "new-terminal" => {
+                self.show_panel_page("terminal");
+                self.terminals.spawn(self.workspace.borrow().as_deref());
+            }
+            "show-explorer" => self.show_sidebar_page("explorer"),
+            "show-search" => {
+                self.show_sidebar_page("search");
+                if let Some(e) = &editor
+                    && let Some((s, end)) = e.buffer.selection_bounds()
+                        && s.line() == end.line() {
+                            self.search.entry.set_text(&e.buffer.text(&s, &end, false));
+                        }
+                self.search.entry.grab_focus();
+            }
+            "show-problems" => self.show_panel_page("problems"),
+            "show-scm" => {
+                self.show_sidebar_page("scm");
+                self.scm.refresh();
+            }
+            "checkout" => self.pick_branch(),
+            "git-pull" | "git-push" | "git-fetch" => {
+                let _ = WidgetExt::activate_action(&self.scm.widget, &format!("scm.{}", &name[4..]), None);
+            }
+            "toggle-minimap" => self.change_setting(Box::new(|s| s.minimap = !s.minimap)),
+            "toggle-wrap" => self.change_setting(Box::new(|s| s.word_wrap = !s.word_wrap)),
+            "zoom-in" => self.set_zoom(self.zoom.get() + 1),
+            "zoom-out" => self.set_zoom(self.zoom.get() - 1),
+            "zoom-reset" => self.set_zoom(0),
+            "next-tab" => {
+                self.tabs.select_next_page();
+            }
+            "prev-tab" => {
+                self.tabs.select_previous_page();
+            }
+            "settings" => self.open_settings(false),
+            "refresh" => {
+                self.explorer.refresh();
+                self.files.take();
+            }
+            "shortcuts" => self.open_settings(true),
+            "about" => {
+                let about = adw::AboutDialog::builder()
+                    .application_name("Fern")
+                    .application_icon("io.github.tuzkituan.Fern")
+                    .version(env!("CARGO_PKG_VERSION"))
+                    .developer_name("Tuan Nguyen")
+                    .comments("A code editor for GNOME")
+                    .license_type(gtk::License::MitX11)
+                    .build();
+                about.present(Some(&self.window));
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn connect_signals(self: &Rc<Self>) {
+        for (name, b) in &self.activity {
+            let w = Rc::downgrade(self);
+            let name = name.clone();
+            b.connect_clicked(move |_| {
+                let Some(wb) = w.upgrade() else { return };
+                let current = wb.sidebar_stack.visible_child_name();
+                if wb.sidebar.is_visible() && current.as_deref() == Some(name.as_str()) {
+                    wb.sidebar.set_visible(false);
+                } else {
+                    wb.show_sidebar_page(&name);
+                }
+            });
+        }
+        for (name, b) in &self.panel_buttons {
+            let w = Rc::downgrade(self);
+            let name = name.clone();
+            b.connect_toggled(move |b| {
+                let Some(wb) = w.upgrade() else { return };
+                if b.is_active() {
+                    wb.panel_stack.set_visible_child_name(&name);
+                    if name == "terminal" {
+                        wb.ensure_terminal();
+                    }
+                }
+            });
+        }
+
+        let w = Rc::downgrade(self);
+        *self.explorer.on_open.borrow_mut() = Some(Box::new(move |path| {
+            if let Some(wb) = w.upgrade() {
+                wb.open_file(&path);
+            }
+        }));
+        let w = Rc::downgrade(self);
+        *self.explorer.on_changed.borrow_mut() = Some(Box::new(move || {
+            if let Some(wb) = w.upgrade() {
+                wb.files.take();
+            }
+        }));
+        let w = Rc::downgrade(self);
+        *self.search.on_open.borrow_mut() = Some(Box::new(move |path, line, col| {
+            if let Some(wb) = w.upgrade() {
+                wb.open_location(&path, line, col);
+            }
+        }));
+
+        let w = Rc::downgrade(self);
+        *self.search.on_replaced.borrow_mut() = Some(Box::new(move |files| {
+            let Some(wb) = w.upgrade() else { return };
+            for e in wb.editors.borrow().iter() {
+                let path = e.path.borrow().clone();
+                if let Some(p) = path.filter(|p| files.contains(p)) {
+                    if e.is_dirty() {
+                        wb.toast(&format!("{} has unsaved changes and was not reloaded", e.title()));
+                    } else {
+                        let (l, c) = e.cursor();
+                        if e.load(&p).is_ok() {
+                            e.goto(l, c);
+                        }
+                    }
+                }
+            }
+            wb.scm.schedule_refresh();
+        }));
+
+        let w = Rc::downgrade(self);
+        let w2 = Rc::downgrade(self);
+        let w3 = Rc::downgrade(self);
+        *self.scm.callbacks.borrow_mut() = Some(git::Callbacks {
+            open_diff: Box::new(move |root, rel, staged, status| {
+                if let Some(wb) = w.upgrade() {
+                    wb.open_diff(root, rel, staged, status);
+                }
+            }),
+            open_file: Box::new(move |path| {
+                if let Some(wb) = w2.upgrade() {
+                    wb.open_file(&path);
+                }
+            }),
+            changed: Box::new(move |st| {
+                if let Some(wb) = w3.upgrade() {
+                    wb.git_changed(st);
+                }
+            }),
+        });
+        let w = Rc::downgrade(self);
+        self.window.connect_is_active_notify(move |win| {
+            let Some(wb) = w.upgrade() else { return };
+            if win.is_active() {
+                wb.scm.schedule_refresh();
+            } else if wb.settings.borrow().auto_save == "focus_change" {
+                wb.save_all_quietly();
+            }
+        });
+
+        let w = Rc::downgrade(self);
+        self.problems.connect_row_activated(move |_, row| {
+            let Some(wb) = w.upgrade() else { return };
+            let target = wb.problem_rows.borrow().get(row.index() as usize).cloned();
+            if let Some((path, line, col)) = target {
+                wb.open_location(&path, line, col);
+            }
+        });
+
+        let w = Rc::downgrade(self);
+        *self.lsp.on_diagnostics.borrow_mut() = Some(Box::new(move |uri| {
+            if let Some(wb) = w.upgrade() {
+                wb.diagnostics_changed(uri);
+            }
+        }));
+        let w = Rc::downgrade(self);
+        *self.lsp.on_status.borrow_mut() = Some(Box::new(move |text| {
+            if let Some(wb) = w.upgrade() {
+                wb.status.lsp.set_text(&text);
+            }
+        }));
+
+        let w = Rc::downgrade(self);
+        self.tabs.connect_selected_page_notify(move |_| {
+            if let Some(wb) = w.upgrade() {
+                if wb.settings.borrow().auto_save == "focus_change" {
+                    wb.save_all_quietly();
+                }
+                wb.update_status();
+            }
+        });
+        let w = Rc::downgrade(self);
+        self.tabs.connect_n_pages_notify(move |tabs| {
+            if let Some(wb) = w.upgrade() {
+                wb.editor_stack.set_visible_child_name(if tabs.n_pages() == 0 { "empty" } else { "tabs" });
+                wb.update_status();
+            }
+        });
+        let w = Rc::downgrade(self);
+        self.tabs.connect_close_page(move |tabs, page| {
+            let Some(wb) = w.upgrade() else { return glib::Propagation::Proceed };
+            wb.confirm_close(tabs, page);
+            glib::Propagation::Stop
+        });
+        let w = Rc::downgrade(self);
+        self.tabs.connect_page_detached(move |_, page, _| {
+            let Some(wb) = w.upgrade() else { return };
+            let child = page.child();
+            wb.diffs.borrow_mut().retain(|d| d.root.upcast_ref::<gtk::Widget>() != &child);
+            let is_settings = wb.settings_page.borrow().as_ref().is_some_and(|p| p.root.upcast_ref::<gtk::Widget>() == &child);
+            if is_settings {
+                wb.settings_page.take();
+            }
+            let mut editors = wb.editors.borrow_mut();
+            if let Some(i) = editors.iter().position(|e| e.root.upcast_ref::<gtk::Widget>() == &child) {
+                let e = editors.remove(i);
+                e.detach_lsp();
+                if let Some(p) = e.path.borrow().clone() {
+                    let mut closed = wb.closed.borrow_mut();
+                    closed.retain(|c| c != &p);
+                    closed.push(p);
+                }
+            }
+        });
+
+        let w = Rc::downgrade(self);
+        self.terminals.view.connect_n_pages_notify(move |v| {
+            let Some(wb) = w.upgrade() else { return };
+            if v.n_pages() == 0 && wb.panel_stack.visible_child_name().as_deref() == Some("terminal") {
+                wb.show_panel(false);
+            }
+        });
+
+        let w = Rc::downgrade(self);
+        adw::StyleManager::default().connect_dark_notify(move |_| {
+            if let Some(wb) = w.upgrade() {
+                wb.apply_theme();
+            }
+        });
+
+        let w = Rc::downgrade(self);
+        self.window.connect_close_request(move |_| {
+            let Some(wb) = w.upgrade() else { return glib::Propagation::Proceed };
+            wb.close_request()
+        });
+    }
+
+    // ---- layout ----
+
+    fn show_sidebar_page(&self, name: &str) {
+        self.sidebar.set_visible(true);
+        self.sidebar_stack.set_visible_child_name(name);
+        for (n, b) in &self.activity {
+            if n == name {
+                b.add_css_class("active");
+            } else {
+                b.remove_css_class("active");
+            }
+        }
+    }
+
+    fn show_panel(&self, show: bool) {
+        if show && !self.panel.is_visible() {
+            self.panel.set_visible(true);
+            let h = self.v_paned.height();
+            if h > 0 && (self.v_paned.position() <= 0 || self.v_paned.position() >= h - 60) {
+                self.v_paned.set_position((h * 2 / 3).max(h - 300));
+            }
+        } else if !show {
+            self.panel.set_visible(false);
+            if let Some(e) = self.active_editor() {
+                e.view.grab_focus();
+            }
+        }
+    }
+
+    fn show_panel_page(&self, name: &str) {
+        self.show_panel(true);
+        for (n, b) in &self.panel_buttons {
+            if n == name {
+                b.set_active(true);
+            }
+        }
+        self.panel_stack.set_visible_child_name(name);
+    }
+
+    fn ensure_terminal(&self) {
+        if self.terminals.view.n_pages() == 0 {
+            self.terminals.spawn(self.workspace.borrow().as_deref());
+        }
+    }
+
+    fn toast(&self, text: &str) {
+        toast(&self.status.widget, text);
+    }
+
+    // ---- settings and theme ----
+
+    fn apply_settings(&self) {
+        let s = self.settings.borrow().clone();
+        adw::StyleManager::default().set_color_scheme(match s.theme.as_str() {
+            "light" => adw::ColorScheme::ForceLight,
+            "dark" => adw::ColorScheme::ForceDark,
+            _ => adw::ColorScheme::Default,
+        });
+        for e in self.editors.borrow().iter() {
+            e.apply_settings(&s);
+        }
+        self.terminals.configure(&s.terminal_font, &s.terminal_shell, s.terminal_scrollback);
+        self.explorer.set_exclude(s.exclude.clone());
+        self.search.set_exclude(s.exclude.clone());
+        self.apply_font();
+        self.apply_theme();
+        self.update_status();
+    }
+
+    /// Applies a change from the Settings tab (or a toggle command), then
+    /// saves the file shortly after.
+    fn change_setting(self: &Rc<Self>, change: Change) {
+        let before = self.settings.borrow().clone();
+        change(&mut self.settings.borrow_mut());
+        if *self.settings.borrow() == before {
+            return;
+        }
+        if before.exclude != self.settings.borrow().exclude {
+            self.files.take();
+        }
+        self.apply_settings();
+        if let Some(id) = self.settings_save.take() {
+            id.remove();
+        }
+        let w = Rc::downgrade(self);
+        let id = glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
+            let Some(wb) = w.upgrade() else { return };
+            wb.settings_save.take();
+            wb.settings.borrow().save();
+            // Keep an open, unedited settings.toml tab in step with the file.
+            let open = wb.editors.borrow().iter().find(|e| e.path.borrow().as_deref() == Some(Settings::path().as_path())).cloned();
+            if let Some(e) = open.filter(|e| !e.is_dirty()) {
+                let _ = e.load(&Settings::path());
+            }
+        });
+        self.settings_save.replace(Some(id));
+    }
+
+    fn open_settings(self: &Rc<Self>, shortcuts: bool) {
+        let existing = self.settings_page.borrow().clone();
+        let page = match existing {
+            Some(p) => p,
+            None => {
+                let w = Rc::downgrade(self);
+                let w2 = Rc::downgrade(self);
+                let p = SettingsPage::new(
+                    &self.settings.borrow(),
+                    COMMANDS,
+                    move |change| {
+                        if let Some(wb) = w.upgrade() {
+                            wb.change_setting(change);
+                        }
+                    },
+                    move || {
+                        if let Some(wb) = w2.upgrade() {
+                            wb.open_file(&Settings::path());
+                        }
+                    },
+                );
+                let tab = self.tabs.append(&p.root);
+                tab.set_title("Settings");
+                tab.set_icon(Some(&gio::ThemedIcon::new("emblem-system-symbolic")));
+                self.settings_page.replace(Some(p.clone()));
+                p
+            }
+        };
+        self.tabs.set_selected_page(&self.tabs.page(&page.root));
+        if shortcuts {
+            page.show_shortcuts();
+        } else {
+            page.show_settings();
+        }
+    }
+
+    fn apply_font(&self) {
+        let desc = gtk::pango::FontDescription::from_string(&self.settings.borrow().font);
+        let family = desc.family().map(|f| f.to_string()).unwrap_or_else(|| "Monospace".into());
+        let size = if desc.size() > 0 { desc.size() / gtk::pango::SCALE } else { 11 };
+        let size = (size + self.zoom.get()).max(6);
+        // Panels share the editor theme's background, so the window reads as one
+        // surface; separators are a faint line in the theme's text color.
+        let scheme = sourceview5::StyleSchemeManager::default().scheme(&self.scheme_id());
+        let text = scheme.as_ref().and_then(|s| s.style("text"));
+        let bg = text.as_ref().and_then(|t| t.background()).map(|c| c.to_string());
+        let vars = match bg {
+            Some(bg) => format!("window.fern {{ --fern-bg: {bg}; --fern-line: alpha(currentColor, 0.09); }}"),
+            None => "window.fern { --fern-bg: var(--view-bg-color); --fern-line: alpha(currentColor, 0.09); }".to_string(),
+        };
+        self.css.load_from_string(&format!(
+            "{vars}\n.fern-editor {{ font-family: \"{family}\", monospace; font-size: {size}pt; }}"
+        ));
+    }
+
+    fn set_zoom(&self, z: i32) {
+        self.zoom.set(z.clamp(-6, 24));
+        self.apply_font();
+    }
+
+    fn scheme_id(&self) -> String {
+        let s = self.settings.borrow();
+        if adw::StyleManager::default().is_dark() { s.editor_scheme_dark.clone() } else { s.editor_scheme_light.clone() }
+    }
+
+    fn apply_theme(&self) {
+        self.apply_font();
+        let dark = adw::StyleManager::default().is_dark();
+        let scheme = self.scheme_id();
+        for e in self.editors.borrow().iter() {
+            e.set_scheme(&scheme);
+        }
+        let bg = sourceview5::StyleSchemeManager::default()
+            .scheme(&self.scheme_id())
+            .and_then(|s| s.style("text"))
+            .and_then(|t| t.background())
+            .and_then(|c| gtk::gdk::RGBA::parse(c.as_str()).ok());
+        self.terminals.set_dark(dark, bg);
+        for d in self.diffs.borrow().iter() {
+            d.set_scheme(&scheme);
+        }
+    }
+
+    // ---- editors ----
+
+    pub fn active_editor(&self) -> Option<Rc<Editor>> {
+        let child = self.tabs.selected_page()?.child();
+        self.editors.borrow().iter().find(|e| e.root.upcast_ref::<gtk::Widget>() == &child).cloned()
+    }
+
+    fn page_of(&self, editor: &Editor) -> adw::TabPage {
+        self.tabs.page(&editor.root)
+    }
+
+    fn add_editor(self: &Rc<Self>, editor: Rc<Editor>) {
+        editor.set_scheme(&self.scheme_id());
+        // Register first: appending the first tab selects it, which refreshes the status bar.
+        self.editors.borrow_mut().push(editor.clone());
+        let page = self.tabs.append(&editor.root);
+        page.set_title(&editor.title());
+        match &*editor.path.borrow() {
+            Some(p) => {
+                page.set_tooltip(&glib::markup_escape_text(&p.to_string_lossy()));
+                page.set_icon(Some(&crate::explorer::icon_for(p)));
+            }
+            None => page.set_icon(Some(&gio::ThemedIcon::new("text-x-generic-symbolic"))),
+        }
+
+        // Auto save after a pause in typing.
+        let timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
+        let w = Rc::downgrade(self);
+        let we = Rc::downgrade(&editor);
+        editor.buffer.connect_changed(move |_| {
+            let (Some(wb), Some(e)) = (w.upgrade(), we.upgrade()) else { return };
+            let (mode, delay) = {
+                let s = wb.settings.borrow();
+                (s.auto_save.clone(), s.auto_save_delay_ms)
+            };
+            if mode != "after_delay" || e.path.borrow().is_none() {
+                return;
+            }
+            if let Some(id) = timer.take() {
+                id.remove();
+            }
+            let t = timer.clone();
+            let w = Rc::downgrade(&wb);
+            let we = Rc::downgrade(&e);
+            let id = glib::timeout_add_local_once(std::time::Duration::from_millis(delay as u64), move || {
+                t.take();
+                if let (Some(wb), Some(e)) = (w.upgrade(), we.upgrade())
+                    && e.is_dirty() {
+                        wb.write(&e);
+                    }
+            });
+            timer.replace(Some(id));
+        });
+
+        let w = Rc::downgrade(self);
+        let we = Rc::downgrade(&editor);
+        editor.buffer.connect_modified_changed(move |_| {
+            if let (Some(wb), Some(e)) = (w.upgrade(), we.upgrade()) {
+                wb.update_tab(&e);
+            }
+        });
+        let w = Rc::downgrade(self);
+        editor.buffer.connect_cursor_position_notify(move |_| {
+            if let Some(wb) = w.upgrade() {
+                wb.update_position();
+            }
+        });
+        // Ctrl+click jumps to the definition.
+        let click = gtk::GestureClick::new();
+        let w = Rc::downgrade(self);
+        let we = Rc::downgrade(&editor);
+        click.connect_released(move |g, _, x, y| {
+            let (Some(wb), Some(e)) = (w.upgrade(), we.upgrade()) else { return };
+            if !g.current_event_state().contains(gtk::gdk::ModifierType::CONTROL_MASK) {
+                return;
+            }
+            let (bx, by) = e.view.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
+            if let Some(iter) = e.view.iter_at_location(bx, by) {
+                e.buffer.place_cursor(&iter);
+                wb.goto_definition();
+            }
+        });
+        editor.view.add_controller(click);
+
+        self.tabs.set_selected_page(&page);
+        self.update_status();
+        editor.view.grab_focus();
+    }
+
+    fn update_tab(&self, editor: &Editor) {
+        let page = self.page_of(editor);
+        let title = editor.title();
+        page.set_title(&if editor.is_dirty() { format!("● {title}") } else { title });
+        if let Some(p) = &*editor.path.borrow() {
+            page.set_tooltip(&glib::markup_escape_text(&p.to_string_lossy()));
+            page.set_icon(Some(&crate::explorer::icon_for(p)));
+        }
+        self.update_status();
+    }
+
+    pub fn new_editor(self: &Rc<Self>) -> Rc<Editor> {
+        let n = self.untitled.get() + 1;
+        self.untitled.set(n);
+        let editor = Editor::new(&self.settings.borrow(), n);
+        self.add_editor(editor.clone());
+        editor
+    }
+
+    pub fn open_file(self: &Rc<Self>, path: &Path) -> Option<Rc<Editor>> {
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let existing = self.editors.borrow().iter().find(|e| e.path.borrow().as_deref() == Some(&path)).cloned();
+        if let Some(e) = existing {
+            self.tabs.set_selected_page(&self.page_of(&e));
+            e.view.grab_focus();
+            return Some(e);
+        }
+        let editor = Editor::new(&self.settings.borrow(), 0);
+        if let Err(err) = editor.load(&path) {
+            self.toast(&format!("Could not open {}: {err}", path.display()));
+            return None;
+        }
+        // Replace an untouched empty Untitled tab, like VS Code does.
+        if let Some(cur) = self.active_editor()
+            && cur.path.borrow().is_none() && !cur.is_dirty() && cur.buffer.char_count() == 0 {
+                self.tabs.close_page(&self.page_of(&cur));
+            }
+        self.add_editor(editor.clone());
+        self.attach_lsp(&editor);
+        self.load_git_base(&editor);
+        Some(editor)
+    }
+
+    pub fn open_location(self: &Rc<Self>, path: &Path, line: i32, col: i32) {
+        if let Some(e) = self.open_file(path) {
+            e.goto(line, col);
+        }
+    }
+
+    fn save(self: &Rc<Self>, editor: &Rc<Editor>, save_as: bool) {
+        if save_as || editor.path.borrow().is_none() {
+            let dialog = gtk::FileDialog::builder().title("Save As").initial_name(editor.title()).build();
+            if let Some(dir) = self.workspace.borrow().as_ref() {
+                dialog.set_initial_folder(Some(&gio::File::for_path(dir)));
+            }
+            let w = Rc::downgrade(self);
+            let e = editor.clone();
+            dialog.save(Some(&self.window), None::<&gio::Cancellable>, move |res| {
+                let (Some(wb), Ok(file)) = (w.upgrade(), res) else { return };
+                let Some(path) = file.path() else { return };
+                e.set_path(&path);
+                wb.write(&e);
+                wb.attach_lsp(&e);
+                wb.explorer.refresh();
+                wb.files.take();
+            });
+        } else {
+            self.write(editor);
+        }
+    }
+
+    /// Saves through the on-save pipeline: format (if enabled and supported),
+    /// trim whitespace, final newline, then write.
+    fn write(self: &Rc<Self>, editor: &Rc<Editor>) {
+        let format = self.settings.borrow().format_on_save
+            && editor.lsp_link().is_some_and(|(c, _)| c.has_capability("documentFormattingProvider"));
+        if format {
+            let w = Rc::downgrade(self);
+            let e = editor.clone();
+            self.format(editor, Some(Box::new(move || {
+                if let Some(wb) = w.upgrade() {
+                    wb.write_now(&e);
+                }
+            })));
+        } else {
+            self.write_now(editor);
+        }
+    }
+
+    fn write_now(&self, editor: &Editor) {
+        {
+            let s = self.settings.borrow();
+            if s.trim_trailing_whitespace {
+                editor.trim_trailing_whitespace();
+            }
+            if s.insert_final_newline {
+                editor.ensure_final_newline();
+            }
+        }
+        if let Err(err) = editor.save() {
+            self.toast(&format!("Could not save: {err}"));
+            return;
+        }
+        self.update_tab(editor);
+        self.scm.schedule_refresh();
+        if editor.path.borrow().as_deref() == Some(Settings::path().as_path()) {
+            let (settings, error) = Settings::load();
+            self.settings.replace(settings);
+            self.apply_settings();
+            self.toast(&error.map_or("Settings applied".into(), |e| format!("Settings error: {e}")));
+        }
+    }
+
+    fn confirm_close(self: &Rc<Self>, tabs: &adw::TabView, page: &adw::TabPage) {
+        if self.closing_all.get() {
+            tabs.close_page_finish(page, true);
+            return;
+        }
+        let child = page.child();
+        let editor = self.editors.borrow().iter().find(|e| e.root.upcast_ref::<gtk::Widget>() == &child).cloned();
+        let Some(editor) = editor.filter(|e| e.is_dirty()) else {
+            tabs.close_page_finish(page, true);
+            return;
+        };
+        let dialog = adw::AlertDialog::new(
+            Some(&format!("Save changes to “{}”?", editor.title())),
+            Some("Your changes will be lost if you don't save them."),
+        );
+        dialog.add_responses(&[("cancel", "Cancel"), ("discard", "Don't Save"), ("save", "Save")]);
+        dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+        dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("save"));
+        dialog.set_close_response("cancel");
+        let w = Rc::downgrade(self);
+        let tabs = tabs.clone();
+        let page = page.clone();
+        dialog.connect_response(None, move |_, resp| {
+            let Some(wb) = w.upgrade() else { return };
+            match resp {
+                "discard" => tabs.close_page_finish(&page, true),
+                "save" if editor.path.borrow().is_some() => {
+                    wb.write_now(&editor);
+                    tabs.close_page_finish(&page, !editor.is_dirty());
+                }
+                "save" => {
+                    // Untitled: ask for a name; the tab stays open so nothing is lost.
+                    tabs.close_page_finish(&page, false);
+                    wb.save(&editor, true);
+                }
+                _ => tabs.close_page_finish(&page, false),
+            }
+        });
+        dialog.present(Some(&self.window));
+    }
+
+    fn close_request(self: &Rc<Self>) -> glib::Propagation {
+        if self.force_close.get() {
+            return glib::Propagation::Proceed;
+        }
+        let dirty: Vec<Rc<Editor>> = self.editors.borrow().iter().filter(|e| e.is_dirty()).cloned().collect();
+        if dirty.is_empty() {
+            self.save_session();
+            self.lsp.shutdown();
+            return glib::Propagation::Proceed;
+        }
+        let names = dirty.iter().map(|e| e.title()).collect::<Vec<_>>().join(", ");
+        let dialog = adw::AlertDialog::new(Some("Save changes before closing?"), Some(&names));
+        dialog.add_responses(&[("cancel", "Cancel"), ("discard", "Discard All"), ("save", "Save All")]);
+        dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+        dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+        dialog.set_close_response("cancel");
+        let w = Rc::downgrade(self);
+        dialog.connect_response(None, move |_, resp| {
+            let Some(wb) = w.upgrade() else { return };
+            match resp {
+                "save" => {
+                    for e in &dirty {
+                        if e.path.borrow().is_some() {
+                            wb.write_now(e);
+                        }
+                    }
+                    if let Some(e) = dirty.iter().find(|e| e.is_dirty()) {
+                        wb.tabs.set_selected_page(&wb.page_of(e));
+                        wb.toast("Save this file first, or discard it");
+                        return;
+                    }
+                }
+                "discard" => {}
+                _ => return,
+            }
+            wb.save_session();
+            wb.lsp.shutdown();
+            wb.force_close.set(true);
+            wb.window.close();
+        });
+        dialog.present(Some(&self.window));
+        glib::Propagation::Stop
+    }
+
+    // ---- workspace ----
+
+    pub fn open_folder(self: &Rc<Self>, path: &Path) {
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        self.workspace.replace(Some(path.clone()));
+        self.explorer.set_root(&path);
+        self.search.set_root(&path);
+        self.scm.set_workspace(&path);
+        self.files.take();
+        {
+            let mut recent = self.recent.borrow_mut();
+            recent.retain(|p| p != &path);
+            recent.insert(0, path.clone());
+            recent.truncate(15);
+        }
+        self.show_sidebar_page("explorer");
+        self.update_status();
+    }
+
+    fn choose_file(self: &Rc<Self>) {
+        let dialog = gtk::FileDialog::builder().title("Open File").build();
+        if let Some(dir) = self.workspace.borrow().as_ref() {
+            dialog.set_initial_folder(Some(&gio::File::for_path(dir)));
+        }
+        let w = Rc::downgrade(self);
+        dialog.open_multiple(Some(&self.window), None::<&gio::Cancellable>, move |res| {
+            let (Some(wb), Ok(files)) = (w.upgrade(), res) else { return };
+            for f in files.iter::<gio::File>().flatten() {
+                if let Some(p) = f.path() {
+                    wb.open_file(&p);
+                }
+            }
+        });
+    }
+
+    fn choose_folder(self: &Rc<Self>) {
+        let dialog = gtk::FileDialog::builder().title("Open Folder").build();
+        let w = Rc::downgrade(self);
+        dialog.select_folder(Some(&self.window), None::<&gio::Cancellable>, move |res| {
+            let (Some(wb), Ok(file)) = (w.upgrade(), res) else { return };
+            if let Some(p) = file.path() {
+                wb.open_folder(&p);
+            }
+        });
+    }
+
+    fn palette(self: &Rc<Self>, prefix: &str) {
+        let w = Rc::downgrade(self);
+        let w2 = Rc::downgrade(self);
+        let root = self.workspace.borrow().clone();
+        let callbacks = palette::Callbacks {
+            open_file: Box::new(move |rel| {
+                if let (Some(wb), Some(root)) = (w.upgrade(), &root) {
+                    wb.open_file(&root.join(rel));
+                }
+            }),
+            goto_line: Box::new(move |line, col| {
+                if let Some(e) = w2.upgrade().and_then(|wb| wb.active_editor()) {
+                    e.goto(line, col);
+                }
+            }),
+        };
+        if let Some(files) = self.files.borrow().clone() {
+            palette::show(&self.window, prefix, files, COMMANDS, callbacks);
+            return;
+        }
+        let Some(root) = self.workspace.borrow().clone() else {
+            palette::show(&self.window, prefix, Rc::default(), COMMANDS, callbacks);
+            return;
+        };
+        let w = Rc::downgrade(self);
+        let prefix = prefix.to_string();
+        let exclude = self.settings.borrow().exclude.clone();
+        glib::spawn_future_local(async move {
+            let files = gio::spawn_blocking(move || list_files(&root, &exclude)).await.unwrap_or_default();
+            let Some(wb) = w.upgrade() else { return };
+            let files = Rc::new(files);
+            wb.files.replace(Some(files.clone()));
+            palette::show(&wb.window, &prefix, files, COMMANDS, callbacks);
+        });
+    }
+
+    // ---- language servers ----
+
+    fn attach_lsp(self: &Rc<Self>, editor: &Rc<Editor>) {
+        let Some(source_id) = editor.source_language_id() else { return };
+        let Some(path) = editor.path.borrow().clone() else { return };
+        let lang = lsp::language_id(&source_id).to_string();
+        let Some(cmd) = self.settings.borrow().lsp.get(&lang).cloned() else { return };
+        let root = self.project_root(&path);
+        if let Some(client) = self.lsp.client(&cmd, &root) {
+            editor.attach_lsp(client, &lang);
+            let uri = lsp::uri_for(&path);
+            if let Some(d) = self.lsp.diagnostics.borrow().get(&uri) {
+                editor.set_diagnostics(d.clone());
+            }
+        }
+    }
+
+    /// The open folder if the file is inside it, else the nearest folder with
+    /// a project marker, else the file's folder.
+    fn project_root(&self, file: &Path) -> PathBuf {
+        if let Some(ws) = self.workspace.borrow().as_ref()
+            && file.starts_with(ws) {
+                return ws.clone();
+            }
+        const MARKERS: &[&str] = &[".git", "Cargo.toml", "package.json", "pyproject.toml", "go.mod", "compile_commands.json"];
+        let parent = file.parent().unwrap_or(Path::new("/"));
+        parent
+            .ancestors()
+            .find(|d| MARKERS.iter().any(|m| d.join(m).exists()))
+            .unwrap_or(parent)
+            .to_path_buf()
+    }
+
+    fn diagnostics_changed(self: &Rc<Self>, uri: &str) {
+        let diags = self.lsp.diagnostics.borrow().get(uri).cloned().unwrap_or_default();
+        if let Some(path) = lsp::path_for(uri) {
+            for e in self.editors.borrow().iter() {
+                if e.path.borrow().as_deref() == Some(path.as_path()) {
+                    e.set_diagnostics(diags.clone());
+                }
+            }
+        }
+        // Servers publish per file in bursts; rebuild the list once per burst.
+        if let Some(id) = self.problems_timer.take() {
+            id.remove();
+        }
+        let w = Rc::downgrade(self);
+        let id = glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
+            if let Some(wb) = w.upgrade() {
+                wb.problems_timer.take();
+                wb.rebuild_problems();
+            }
+        });
+        self.problems_timer.replace(Some(id));
+    }
+
+    fn rebuild_problems(&self) {
+        const MAX_ROWS: usize = 1000;
+        self.problems.remove_all();
+        let mut rows = Vec::new();
+        let (mut errors, mut warnings) = (0, 0);
+        let root = self.workspace.borrow().clone();
+        for (uri, diags) in self.lsp.diagnostics.borrow().iter() {
+            let Some(path) = lsp::path_for(uri) else { continue };
+            let shown = root.as_ref().and_then(|r| path.strip_prefix(r).ok()).unwrap_or(&path).to_string_lossy().into_owned();
+            for d in diags {
+                match d.severity {
+                    1 => errors += 1,
+                    2 => warnings += 1,
+                    _ => {}
+                }
+                let icon = match d.severity {
+                    1 => "dialog-error-symbolic",
+                    2 => "dialog-warning-symbolic",
+                    _ => "dialog-information-symbolic",
+                };
+                if rows.len() >= MAX_ROWS {
+                    continue;
+                }
+                let hbox = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                let image = gtk::Image::from_icon_name(icon);
+                image.add_css_class(if d.severity == 1 { "error" } else { "warning" });
+                hbox.append(&image);
+                let msg = gtk::Label::builder()
+                    .label(d.message.lines().next().unwrap_or(""))
+                    .xalign(0.0)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .tooltip_text(&d.message)
+                    .build();
+                hbox.append(&msg);
+                let loc = gtk::Label::new(Some(&format!("{shown}:{}:{}", d.range[0] + 1, d.range[1] + 1)));
+                loc.add_css_class("dim-label");
+                loc.set_hexpand(true);
+                loc.set_xalign(0.0);
+                hbox.append(&loc);
+                self.problems.append(&hbox);
+                rows.push((path.clone(), d.range[0] as i32, d.range[1] as i32));
+            }
+        }
+        if let Some(stack) = self.problems.ancestor(gtk::Stack::static_type()).and_downcast::<gtk::Stack>() {
+            stack.set_visible_child_name(if rows.is_empty() { "empty" } else { "list" });
+        }
+        self.problem_rows.replace(rows);
+        let plural = |n: usize, w: &str| format!("{n} {w}{}", if n == 1 { "" } else { "s" });
+        self.status.problems.set_label(&format!("{}, {}", plural(errors, "error"), plural(warnings, "warning")));
+    }
+
+    fn goto_definition(self: &Rc<Self>) {
+        let Some(editor) = self.active_editor() else { return };
+        let Some((client, uri)) = editor.lsp_link() else {
+            self.toast("No language server for this file");
+            return;
+        };
+        editor.flush_changes();
+        let iter = editor.buffer.iter_at_mark(&editor.buffer.get_insert());
+        let pos = lsp::iter_to_pos(&iter, client.utf8.get());
+        let w = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let reply = client
+                .request("textDocument/definition", json!({"textDocument": {"uri": uri}, "position": pos}))
+                .await;
+            let Some(wb) = w.upgrade() else { return };
+            let Some((uri, range)) = reply.ok().as_ref().and_then(providers::first_location) else {
+                wb.toast("No definition found");
+                return;
+            };
+            let Some(path) = lsp::path_for(&uri) else { return };
+            let Some(target) = wb.open_file(&path) else { return };
+            let iter = lsp::pos_to_iter(target.buffer.upcast_ref(), range[0], range[1], client.utf8.get());
+            target.goto(iter.line(), iter.line_offset());
+        });
+    }
+
+    // ---- source control ----
+
+    fn git_changed(self: &Rc<Self>, st: &git::Status) {
+        let n = st.staged.len() + st.unstaged.len();
+        self.scm_badge.set_label(&n.to_string());
+        self.scm_badge.set_visible(n > 0);
+        let in_repo = !st.root.as_os_str().is_empty();
+        self.status.branch.set_visible(in_repo);
+        if in_repo {
+            let mut label = format!("⎇ {}", if st.branch.is_empty() { "HEAD" } else { &st.branch });
+            if st.ahead > 0 || st.behind > 0 {
+                label.push_str(&format!("  {}↓ {}↑", st.behind, st.ahead));
+            }
+            self.status.branch.set_label(&label);
+        }
+        let mut marks = std::collections::HashMap::new();
+        for c in st.unstaged.iter().chain(st.staged.iter()) {
+            marks.entry(st.root.join(&c.path)).or_insert(c.status);
+        }
+        self.explorer.set_git(marks);
+        // HEAD moved (commit, checkout, pull): the gutter bases are stale.
+        let head = Some(st.head.clone());
+        if *self.git_head.borrow() != head {
+            self.git_head.replace(head);
+            for e in self.editors.borrow().clone() {
+                self.load_git_base(&e);
+            }
+        }
+    }
+
+    /// Loads the file's committed text so the gutter can show changed lines.
+    fn load_git_base(self: &Rc<Self>, editor: &Rc<Editor>) {
+        let Some(path) = editor.path.borrow().clone() else { return };
+        let Some(dir) = path.parent().map(Path::to_path_buf) else { return };
+        let weak = Rc::downgrade(editor);
+        glib::spawn_future_local(async move {
+            let base = gio::spawn_blocking(move || {
+                let root = git::toplevel(&dir)?;
+                let rel = path.strip_prefix(&root).ok()?.to_string_lossy().replace('\\', "/");
+                git::show(&root, &format!("HEAD:{rel}"))
+            })
+            .await
+            .ok()
+            .flatten();
+            if let Some(e) = weak.upgrade() {
+                e.set_git_base(base);
+            }
+        });
+    }
+
+    fn open_diff(self: &Rc<Self>, root: &Path, rel: &str, staged: bool, status: char) {
+        let path = root.join(rel);
+        let existing = self.diffs.borrow().iter().find(|d| d.key == (path.clone(), staged)).cloned();
+        if let Some(d) = existing {
+            self.tabs.close_page(&self.tabs.page(&d.root));
+        }
+        let root = root.to_path_buf();
+        let rel = rel.to_string();
+        let w = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let p = path.clone();
+            let (old, new) = gio::spawn_blocking(move || {
+                let head = || git::show(&root, &format!("HEAD:{rel}")).unwrap_or_default();
+                let index = || git::show(&root, &format!(":{rel}")).unwrap_or_default();
+                let work = || std::fs::read(&p).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+                match (staged, status) {
+                    (true, _) => (head(), index()),
+                    (false, 'U') => (String::new(), work()),
+                    (false, _) => (index(), work()),
+                }
+            })
+            .await
+            .unwrap_or_default();
+            let Some(wb) = w.upgrade() else { return };
+            let labels = if staged { ("HEAD", "Staged") } else if status == 'U' { ("", "Untracked") } else { ("Index", "Working Tree") };
+            let w2 = Rc::downgrade(&wb);
+            let p = path.clone();
+            let view = DiffView::new(&path, staged, &old, &new, labels, move || {
+                if let Some(wb) = w2.upgrade() {
+                    wb.open_file(&p);
+                }
+            });
+            let page = wb.tabs.append(&view.root);
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            page.set_title(&format!("{name} ({})", labels.1));
+            page.set_tooltip(&glib::markup_escape_text(&path.to_string_lossy()));
+            page.set_icon(Some(&gio::ThemedIcon::new("fern-git-symbolic")));
+            view.set_scheme(&wb.scheme_id());
+            wb.diffs.borrow_mut().push(view);
+            wb.tabs.set_selected_page(&page);
+        });
+    }
+
+    fn pick_branch(self: &Rc<Self>) {
+        let Some(root) = self.scm.status.borrow().as_ref().map(|s| s.root.clone()) else {
+            self.toast("Not a git repository");
+            return;
+        };
+        let current = self.scm.status.borrow().as_ref().map(|s| s.branch.clone()).unwrap_or_default();
+        let branches = git::branches(&root);
+        let items = branches
+            .iter()
+            .map(|b| (b.clone(), if *b == current { "current".to_string() } else { String::new() }))
+            .collect();
+        let w = Rc::downgrade(self);
+        palette::pick(&self.window, "Select a branch to check out", items, move |i| {
+            let Some(wb) = w.upgrade() else { return };
+            let branch = branches[i].clone();
+            let root = root.clone();
+            let w = Rc::downgrade(&wb);
+            glib::spawn_future_local(async move {
+                let r = gio::spawn_blocking(move || git::run(&root, &["checkout", "-q", &branch]))
+                    .await
+                    .unwrap_or_else(|_| Err("git failed".into()));
+                let Some(wb) = w.upgrade() else { return };
+                if let Err(e) = r {
+                    wb.toast(&e);
+                }
+                wb.scm.refresh();
+                wb.reload_unmodified();
+            });
+        });
+    }
+
+    /// After a checkout or pull, reload open files that have no local edits.
+    fn reload_unmodified(&self) {
+        for e in self.editors.borrow().iter() {
+            let Some(path) = e.path.borrow().clone() else { continue };
+            if !e.is_dirty() && path.exists() {
+                let (line, col) = e.cursor();
+                if e.load(&path).is_ok() {
+                    e.goto(line, col);
+                }
+            }
+        }
+    }
+
+    // ---- more commands ----
+
+    fn save_all_quietly(self: &Rc<Self>) {
+        for e in self.editors.borrow().clone() {
+            if e.is_dirty() && e.path.borrow().is_some() {
+                self.write(&e);
+            }
+        }
+    }
+
+    fn close_all(self: &Rc<Self>) {
+        let dirty: Vec<Rc<Editor>> = self.editors.borrow().iter().filter(|e| e.is_dirty()).cloned().collect();
+        let close = {
+            let w = Rc::downgrade(self);
+            move || {
+                let Some(wb) = w.upgrade() else { return };
+                wb.closing_all.set(true);
+                while wb.tabs.n_pages() > 0 {
+                    let page = wb.tabs.nth_page(0);
+                    wb.tabs.close_page(&page);
+                }
+                wb.closing_all.set(false);
+            }
+        };
+        if dirty.is_empty() {
+            close();
+            return;
+        }
+        let dialog = adw::AlertDialog::new(
+            Some(&format!("Save changes to {} files?", dirty.len())),
+            Some(&dirty.iter().map(|e| e.title()).collect::<Vec<_>>().join(", ")),
+        );
+        dialog.add_responses(&[("cancel", "Cancel"), ("discard", "Don't Save"), ("save", "Save All")]);
+        dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+        dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+        dialog.set_close_response("cancel");
+        let w = Rc::downgrade(self);
+        dialog.connect_response(None, move |_, resp| {
+            let Some(wb) = w.upgrade() else { return };
+            match resp {
+                "save" => {
+                    for e in &dirty {
+                        if e.path.borrow().is_some() {
+                            wb.write_now(e);
+                        }
+                    }
+                    if dirty.iter().any(|e| e.is_dirty()) {
+                        wb.toast("Untitled files were left open");
+                        wb.closing_all.set(true);
+                        for e in wb.editors.borrow().clone().iter().filter(|e| !e.is_dirty()) {
+                            wb.tabs.close_page(&wb.page_of(e));
+                        }
+                        wb.closing_all.set(false);
+                        return;
+                    }
+                    close();
+                }
+                "discard" => close(),
+                _ => {}
+            }
+        });
+        dialog.present(Some(&self.window));
+    }
+
+    fn open_recent(self: &Rc<Self>) {
+        let recent: Vec<PathBuf> = self.recent.borrow().iter().filter(|p| p.is_dir()).cloned().collect();
+        if recent.is_empty() {
+            self.toast("No recent folders");
+            return;
+        }
+        let home = glib::home_dir();
+        let items = recent
+            .iter()
+            .map(|p| {
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let dir = p.parent().map(|d| match d.strip_prefix(&home) {
+                    Ok(rel) => format!("~/{}", rel.display()),
+                    Err(_) => d.display().to_string(),
+                });
+                (name, dir.unwrap_or_default())
+            })
+            .collect();
+        let w = Rc::downgrade(self);
+        palette::pick(&self.window, "Select a folder to open", items, move |i| {
+            if let Some(wb) = w.upgrade() {
+                wb.open_folder(&recent[i]);
+            }
+        });
+    }
+
+    fn pick_color_theme(self: &Rc<Self>) {
+        let mgr = sourceview5::StyleSchemeManager::default();
+        let ids: Vec<String> = mgr.scheme_ids().iter().map(|s| s.to_string()).collect();
+        let dark = adw::StyleManager::default().is_dark();
+        let current = self.scheme_id();
+        let items = ids
+            .iter()
+            .map(|id| {
+                let name = mgr.scheme(id).map(|s| s.name().to_string()).unwrap_or(id.clone());
+                (name, if *id == current { "current".to_string() } else { String::new() })
+            })
+            .collect();
+        let w = Rc::downgrade(self);
+        let title = if dark { "Select the editor theme for dark mode" } else { "Select the editor theme for light mode" };
+        palette::pick(&self.window, title, items, move |i| {
+            let Some(wb) = w.upgrade() else { return };
+            let id = ids[i].clone();
+            wb.change_setting(Box::new(move |s| {
+                if dark {
+                    s.editor_scheme_dark = id;
+                } else {
+                    s.editor_scheme_light = id;
+                }
+            }));
+        });
+    }
+
+    /// Formats the editor with its language server, then runs `then`.
+    fn format(self: &Rc<Self>, editor: &Rc<Editor>, then: Option<Box<dyn FnOnce()>>) {
+        let Some((client, uri)) = editor.lsp_link().filter(|(c, _)| c.has_capability("documentFormattingProvider")) else {
+            if then.is_none() {
+                self.toast("No formatter for this file");
+            }
+            if let Some(f) = then {
+                f();
+            }
+            return;
+        };
+        editor.flush_changes();
+        let (tab, spaces) = {
+            let s = self.settings.borrow();
+            (s.tab_width, s.insert_spaces)
+        };
+        let e = editor.clone();
+        let w = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let reply = client
+                .request(
+                    "textDocument/formatting",
+                    json!({"textDocument": {"uri": uri}, "options": {"tabSize": tab, "insertSpaces": spaces}}),
+                )
+                .await;
+            match reply {
+                Ok(edits) => e.apply_edits(&edits, client.utf8.get()),
+                Err(err) => {
+                    if let Some(wb) = w.upgrade() {
+                        wb.toast(&format!("Format failed: {err}"));
+                    }
+                }
+            }
+            if let Some(f) = then {
+                f();
+            }
+        });
+    }
+
+    fn rename_symbol(self: &Rc<Self>) {
+        let Some(editor) = self.active_editor() else { return };
+        let Some((client, uri)) = editor.lsp_link().filter(|(c, _)| c.has_capability("renameProvider")) else {
+            self.toast("Rename is not available for this file");
+            return;
+        };
+        let iter = editor.buffer.iter_at_mark(&editor.buffer.get_insert());
+        let (mut ws, mut we) = (iter, iter);
+        if !ws.starts_word() {
+            ws.backward_word_start();
+        }
+        if !we.ends_word() {
+            we.forward_word_end();
+        }
+        let word = editor.buffer.text(&ws, &we, false).to_string();
+        let pos = lsp::iter_to_pos(&iter, client.utf8.get());
+        let w = Rc::downgrade(self);
+        crate::explorer::prompt(&self.window, "Rename Symbol", None, &word, "Rename", move |new_name| {
+            let Some(wb) = w.upgrade() else { return };
+            editor.flush_changes();
+            let client = client.clone();
+            let uri = uri.clone();
+            let pos = pos.clone();
+            let w = Rc::downgrade(&wb);
+            glib::spawn_future_local(async move {
+                let reply = client
+                    .request("textDocument/rename", json!({"textDocument": {"uri": uri}, "position": pos, "newName": new_name}))
+                    .await;
+                let Some(wb) = w.upgrade() else { return };
+                match reply {
+                    Ok(edit) => {
+                        let n = wb.apply_workspace_edit(&edit, client.utf8.get());
+                        wb.toast(&format!("Renamed in {n} file{}", if n == 1 { "" } else { "s" }));
+                    }
+                    Err(e) => wb.toast(&e),
+                }
+            });
+        });
+    }
+
+    /// Applies a WorkspaceEdit by opening each file and editing its buffer
+    /// (left unsaved, as VS Code does). Returns the number of files touched.
+    fn apply_workspace_edit(self: &Rc<Self>, edit: &Value, utf8: bool) -> usize {
+        let mut per_file: Vec<(String, Value)> = Vec::new();
+        if let Some(changes) = edit["changes"].as_object() {
+            for (uri, edits) in changes {
+                per_file.push((uri.clone(), edits.clone()));
+            }
+        }
+        if let Some(docs) = edit["documentChanges"].as_array() {
+            for d in docs {
+                if let Some(uri) = d["textDocument"]["uri"].as_str() {
+                    per_file.push((uri.to_string(), d["edits"].clone()));
+                }
+            }
+        }
+        let current = self.tabs.selected_page();
+        let mut n = 0;
+        for (uri, edits) in per_file {
+            let Some(path) = lsp::path_for(&uri) else { continue };
+            if let Some(e) = self.open_file(&path) {
+                e.apply_edits(&edits, utf8);
+                n += 1;
+            }
+        }
+        if let Some(p) = current {
+            self.tabs.set_selected_page(&p);
+        }
+        n
+    }
+
+    fn goto_symbol(self: &Rc<Self>) {
+        let Some(editor) = self.active_editor() else { return };
+        let Some((client, uri)) = editor.lsp_link().filter(|(c, _)| c.has_capability("documentSymbolProvider")) else {
+            self.toast("No symbols for this file");
+            return;
+        };
+        editor.flush_changes();
+        let w = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let reply = client.request("textDocument/documentSymbol", json!({"textDocument": {"uri": uri}})).await;
+            let Some(wb) = w.upgrade() else { return };
+            let mut symbols = Vec::new();
+            if let Ok(Value::Array(list)) = reply {
+                flatten_symbols(&list, "", &mut symbols);
+            }
+            if symbols.is_empty() {
+                wb.toast("No symbols found");
+                return;
+            }
+            let items = symbols.iter().map(|(name, kind, container, _)| (name.clone(), format!("{kind}  {container}"))).collect();
+            let utf8 = client.utf8.get();
+            let w = Rc::downgrade(&wb);
+            palette::pick(&wb.window, "Go to symbol in editor", items, move |i| {
+                let Some(e) = w.upgrade().and_then(|wb| wb.active_editor()) else { return };
+                let r = symbols[i].3;
+                let it = lsp::pos_to_iter(e.buffer.upcast_ref(), r[0], r[1], utf8);
+                e.goto(it.line(), it.line_offset());
+            });
+        });
+    }
+
+    fn step_problem(&self, forward: bool) {
+        let Some(e) = self.active_editor() else { return };
+        let mut diags = e.diagnostics();
+        if diags.is_empty() {
+            self.toast("No problems in this file");
+            return;
+        }
+        diags.sort_by_key(|d| (d.range[0], d.range[1]));
+        let (line, col) = e.cursor();
+        let here = (line as u32, col as u32);
+        let pick = if forward {
+            diags.iter().find(|d| (d.range[0], d.range[1]) > here).or(diags.first())
+        } else {
+            diags.iter().rev().find(|d| (d.range[0], d.range[1]) < here).or(diags.last())
+        };
+        if let Some(d) = pick {
+            let it = lsp::pos_to_iter(e.buffer.upcast_ref(), d.range[0], d.range[1], d.utf8);
+            e.goto(it.line(), it.line_offset());
+            self.toast(d.message.lines().next().unwrap_or(""));
+        }
+    }
+
+    // ---- status ----
+
+    fn update_status(&self) {
+        let editor = self.active_editor();
+        let ws_name = self
+            .workspace
+            .borrow()
+            .as_ref()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_default();
+        match &editor {
+            Some(e) => {
+                let t = e.title();
+                self.title.set_title(&if e.is_dirty() { format!("● {t}") } else { t.clone() });
+                self.window.set_title(Some(&format!("{t} - Fern")));
+            }
+            None => {
+                // Settings or a diff tab: use the tab's own title.
+                let t = self.tabs.selected_page().map(|p| p.title().to_string()).unwrap_or_else(|| "Fern".into());
+                self.title.set_title(&t);
+                self.window.set_title(Some(&if t == "Fern" { t.clone() } else { format!("{t} - Fern") }));
+            }
+        }
+        self.title.set_subtitle(&ws_name);
+
+        let visible = editor.is_some();
+        for w in [
+            self.status.position.upcast_ref::<gtk::Widget>(),
+            self.status.indent.upcast_ref(),
+            self.status.eol.upcast_ref(),
+            self.status.language.upcast_ref(),
+            self.status.utf8.upcast_ref(),
+        ] {
+            w.set_visible(visible);
+        }
+        // Problems only mean something once a folder or file is open.
+        self.status.problems.set_visible(visible || self.workspace.borrow().is_some());
+        if let Some(e) = editor {
+            let s = self.settings.borrow();
+            self.status.indent.set_text(&if s.insert_spaces { format!("Spaces: {}", s.tab_width) } else { format!("Tab Size: {}", s.tab_width) });
+            self.status.eol.set_text(if e.is_crlf() { "CRLF" } else { "LF" });
+            self.status.language.set_text(&e.language_name());
+        }
+        self.update_position();
+    }
+
+    fn update_position(&self) {
+        if let Some(e) = self.active_editor() {
+            let (line, col) = e.cursor();
+            let sel = e.buffer.selection_bounds().map(|(s, end)| end.offset() - s.offset());
+            let text = match sel {
+                Some(n) if n > 0 => format!("Ln {}, Col {} ({n} selected)", line + 1, col + 1),
+                _ => format!("Ln {}, Col {}", line + 1, col + 1),
+            };
+            self.status.position.set_label(&text);
+        }
+    }
+
+    // ---- session ----
+
+    fn save_session(&self) {
+        let files: Vec<Value> = (0..self.tabs.n_pages())
+            .filter_map(|i| {
+                let child = self.tabs.nth_page(i).child();
+                let editors = self.editors.borrow();
+                let e = editors.iter().find(|e| e.root.upcast_ref::<gtk::Widget>() == &child)?;
+                let path = e.path.borrow().clone()?;
+                let (line, col) = e.cursor();
+                Some(json!({"path": path, "line": line, "col": col}))
+            })
+            .collect();
+        let active = self.tabs.selected_page().map(|p| self.tabs.page_position(&p)).unwrap_or(0);
+        let session = json!({
+            "workspace": self.workspace.borrow().clone(),
+            "files": files,
+            "active": active,
+            "sidebar": self.sidebar.is_visible(),
+            "sidebar_width": self.h_paned.position(),
+            "width": self.window.default_width(),
+            "height": self.window.default_height(),
+            "maximized": self.window.is_maximized(),
+            "zoom": self.zoom.get(),
+            "recent": self.recent.borrow().clone(),
+        });
+        let path = session_path();
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(path, serde_json::to_string_pretty(&session).unwrap());
+    }
+
+    pub fn restore_session(self: &Rc<Self>, open_files: bool) {
+        let Ok(text) = std::fs::read_to_string(session_path()) else { return };
+        let Ok(s) = serde_json::from_str::<Value>(&text) else { return };
+        if let (Some(w), Some(h)) = (s["width"].as_i64(), s["height"].as_i64()) {
+            self.window.set_default_size(w as i32, h as i32);
+        }
+        if s["maximized"].as_bool() == Some(true) {
+            self.window.maximize();
+        }
+        if let Some(p) = s["sidebar_width"].as_i64() {
+            self.h_paned.set_position(p as i32);
+        }
+        if let Some(z) = s["zoom"].as_i64() {
+            self.set_zoom(z as i32);
+        }
+        if let Some(r) = s["recent"].as_array() {
+            self.recent.replace(r.iter().filter_map(|v| v.as_str()).map(PathBuf::from).collect());
+        }
+        if !open_files || !self.settings.borrow().restore_session {
+            return;
+        }
+        if let Some(ws) = s["workspace"].as_str().map(PathBuf::from).filter(|p| p.is_dir()) {
+            self.open_folder(&ws);
+        }
+        for f in s["files"].as_array().into_iter().flatten() {
+            let Some(path) = f["path"].as_str().map(PathBuf::from).filter(|p| p.is_file()) else { continue };
+            if let Some(e) = self.open_file(&path) {
+                e.goto(f["line"].as_i64().unwrap_or(0) as i32, f["col"].as_i64().unwrap_or(0) as i32);
+            }
+        }
+        if let Some(i) = s["active"].as_i64()
+            && (i as i32) < self.tabs.n_pages() {
+                self.tabs.set_selected_page(&self.tabs.nth_page(i as i32));
+            }
+        if s["sidebar"].as_bool() == Some(false) {
+            self.sidebar.set_visible(false);
+        }
+    }
+}
+
+fn list_files(root: &Path, exclude: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let exclude = exclude.to_vec();
+    let walker = ignore::WalkBuilder::new(root)
+        .hidden(false)
+        .filter_entry(move |e| !exclude.iter().any(|x| e.file_name() == x.as_str()))
+        .build();
+    for entry in walker.flatten() {
+        if entry.file_type().is_some_and(|t| t.is_file()) {
+            if let Ok(rel) = entry.path().strip_prefix(root) {
+                out.push(rel.to_string_lossy().into_owned());
+            }
+            if out.len() >= 100_000 {
+                break;
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+const SYMBOL_KINDS: [&str; 27] = [
+    "", "file", "module", "namespace", "package", "class", "method", "property", "field", "constructor", "enum",
+    "interface", "function", "variable", "constant", "string", "number", "boolean", "array", "object", "key",
+    "null", "enum member", "struct", "event", "operator", "type parameter",
+];
+
+/// DocumentSymbol trees or SymbolInformation lists into (name, kind, container, range).
+fn flatten_symbols(list: &[Value], container: &str, out: &mut Vec<(String, String, String, [u32; 4])>) {
+    for s in list {
+        let name = s["name"].as_str().unwrap_or("").to_string();
+        let kind = SYMBOL_KINDS.get(s["kind"].as_u64().unwrap_or(0) as usize).unwrap_or(&"").to_string();
+        let range = if s.get("selectionRange").is_some() {
+            lsp::parse_range(&s["selectionRange"])
+        } else {
+            lsp::parse_range(&s["location"]["range"])
+        };
+        let parent = s["containerName"].as_str().unwrap_or(container).to_string();
+        out.push((name.clone(), kind, parent, range));
+        if let Some(children) = s["children"].as_array() {
+            flatten_symbols(children, &name, out);
+        }
+    }
+}
+
+/// "ctrl+shift+s" -> "<Control><Shift>s" for menu labels.
+fn to_accel(keys: &str) -> String {
+    let mut out = String::new();
+    for part in keys.split('+') {
+        match part {
+            "ctrl" => out.push_str("<Control>"),
+            "shift" => out.push_str("<Shift>"),
+            "alt" => out.push_str("<Alt>"),
+            "`" => out.push_str("grave"),
+            "," => out.push_str("comma"),
+            "/" => out.push_str("slash"),
+            "=" => out.push_str("equal"),
+            "-" => out.push_str("minus"),
+            k if k.len() > 1 && k.starts_with('f') => out.push_str(&k.to_uppercase()),
+            k => out.push_str(k),
+        }
+    }
+    out
+}
