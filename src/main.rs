@@ -2,6 +2,8 @@
 #![allow(clippy::type_complexity)]
 
 mod colors;
+mod dap;
+mod debug;
 mod diff;
 mod document;
 mod editing;
@@ -172,6 +174,7 @@ fn install_icons() {
     let base = glib::user_cache_dir().join("fern").join("icons");
     let files = [
         ("hicolor/scalable/actions/fern-git-symbolic.svg", include_str!("../data/icons/fern-git-symbolic.svg")),
+        ("hicolor/scalable/actions/fern-debug-symbolic.svg", include_str!("../data/icons/fern-debug-symbolic.svg")),
         ("hicolor/scalable/actions/fern-folder-symbolic.svg", include_str!("../data/icons/fern-folder-symbolic.svg")),
         ("hicolor/scalable/apps/io.github.tuzkituan.Fern.svg", include_str!("../data/icons/io.github.tuzkituan.Fern.svg")),
     ];

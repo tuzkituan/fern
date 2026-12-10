@@ -45,6 +45,7 @@ pub struct Editor {
     closing: sourceview5::AnnotationProvider,
     colors: crate::colors::ColorGutter,
     colors_on: Cell<bool>,
+    pub breakpoints: crate::debug::BreakpointGutter,
 }
 
 impl std::ops::Deref for Editor {
@@ -127,6 +128,7 @@ impl Editor {
             closing,
             colors: crate::colors::ColorGutter::default(),
             colors_on: Cell::new(true),
+            breakpoints: crate::debug::BreakpointGutter::default(),
         });
         editor.find.connect(&editor);
 
@@ -144,6 +146,7 @@ impl Editor {
         sourceview5::prelude::ViewExt::gutter(&editor.view, gtk::TextWindowType::Left)
             .insert(&editor.change_gutter, 100);
         sourceview5::prelude::ViewExt::gutter(&editor.view, gtk::TextWindowType::Left).insert(&editor.colors, 50);
+        sourceview5::prelude::ViewExt::gutter(&editor.view, gtk::TextWindowType::Left).insert(&editor.breakpoints, -50);
         let weak = Rc::downgrade(&editor);
         editor.colors.connect_pick(move |line| {
             if let Some(e) = weak.upgrade() {
@@ -372,6 +375,26 @@ impl Editor {
             }
             crate::intel::update_sticky(&e);
         });
+    }
+
+    /// Marks the line the debugger stopped at (None clears it).
+    pub fn set_debug_line(&self, line: Option<u32>) {
+        let table = self.buffer.tag_table();
+        let tag = table.lookup("fern-debug-line").unwrap_or_else(|| {
+            let t = gtk::TextTag::builder().name("fern-debug-line").paragraph_background_rgba(&gtk::gdk::RGBA::new(0.96, 0.76, 0.07, 0.22)).build();
+            table.add(&t);
+            t
+        });
+        let (s, e) = self.buffer.bounds();
+        self.buffer.remove_tag(&tag, &s, &e);
+        self.breakpoints.set_current(line);
+        if let Some(l) = line
+            && let Some(start) = self.buffer.iter_at_line(l as i32)
+        {
+            let mut end = start;
+            end.forward_line();
+            self.buffer.apply_tag(&tag, &start, &end);
+        }
     }
 
     pub fn set_closing_labels(&self, labels: &[(i32, String)]) {

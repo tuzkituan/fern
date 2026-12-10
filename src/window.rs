@@ -20,6 +20,17 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+/// A debug session: the adapter and where the program is paused.
+struct DebugSession {
+    adapter: Rc<crate::dap::Adapter>,
+    spec: crate::extensions::DebuggerSpec,
+    thread: Cell<i64>,
+    stopped: Cell<bool>,
+    frames: RefCell<Vec<Value>>,
+    frame: Cell<Option<i64>>,
+    configured: Cell<bool>,
+}
+
 pub const COMMANDS: &[Command] = &[
     Command { title: "File: New Untitled File", action: "new-file" },
     Command { title: "File: Open File…", action: "open-file" },
@@ -70,7 +81,15 @@ pub const COMMANDS: &[Command] = &[
     Command { title: "Quick Fix", action: "quick-fix" },
     Command { title: "Trigger Parameter Hints", action: "signature-help" },
     Command { title: "View: Split Editor", action: "split-editor" },
-    Command { title: "Run: Start", action: "run-app" },
+    Command { title: "Debug: Start Debugging / Continue", action: "debug-continue" },
+    Command { title: "Debug: Toggle Breakpoint", action: "toggle-breakpoint" },
+    Command { title: "Debug: Step Over", action: "debug-step-over" },
+    Command { title: "Debug: Step Into", action: "debug-step-into" },
+    Command { title: "Debug: Step Out", action: "debug-step-out" },
+    Command { title: "Debug: Pause", action: "debug-pause" },
+    Command { title: "View: Show Run and Debug", action: "show-debug" },
+    Command { title: "View: Show Debug Console", action: "show-debug-console" },
+    Command { title: "Run: Start Without Debugging", action: "run-app" },
     Command { title: "Run: Stop", action: "stop-app" },
     Command { title: "Run: Reload (Flutter Hot Reload)", action: "run-reload" },
     Command { title: "Run: Restart (Flutter Hot Restart)", action: "run-restart" },
@@ -167,6 +186,9 @@ const CSS: &str = "
 .log-W { color: var(--warning-color); }
 .log-E, .log-F { color: var(--error-color); }
 .log-F { font-weight: bold; }
+.fern-var { font-family: monospace; }
+.fern-bp-dot { color: #e01b24; font-size: 0.8em; }
+.fern-eval { border-radius: 0; font-family: monospace; }
 .fern-badge { background-color: var(--accent-bg-color); color: var(--accent-fg-color); border-radius: 99px; font-size: 0.7em; font-weight: bold; min-width: 14px; padding: 0 3px; margin: 4px 6px; }
 .fern-crumbs { min-height: 22px; padding: 0 8px; border-bottom: 1px solid var(--fern-line); }
 .fern-crumb { min-height: 20px; padding: 0 4px; font-size: 0.85em; font-weight: normal; border-radius: 4px; }
@@ -277,6 +299,9 @@ pub struct Workbench {
     run_device: RefCell<Option<crate::extensions::Device>>,
     extensions_view: Rc<crate::extensions_view::ExtensionsView>,
     logs: Rc<crate::logs::LogsPanel>,
+    debug: Rc<crate::debug::DebugView>,
+    debug_session: RefCell<Option<Rc<DebugSession>>>,
+    breakpoints: RefCell<crate::debug::Breakpoints>,
     v_paned: gtk::Paned,
     h_paned: gtk::Paned,
     terminals: Rc<Terminals>,
@@ -399,6 +424,8 @@ impl Workbench {
         sidebar_stack.add_named(&scm.widget, Some("scm"));
         let extensions_view = crate::extensions_view::ExtensionsView::new();
         sidebar_stack.add_named(&extensions_view.widget, Some("extensions"));
+        let debug_view = crate::debug::DebugView::new();
+        sidebar_stack.add_named(&debug_view.widget, Some("debug"));
         let sidebar = gtk::Box::new(gtk::Orientation::Vertical, 0);
         sidebar.add_css_class("fern-sidebar");
         sidebar.set_width_request(180);
@@ -413,6 +440,7 @@ impl Workbench {
             ("explorer", "folder-symbolic", "Explorer (Ctrl+Shift+E)"),
             ("search", "edit-find-symbolic", "Search (Ctrl+Shift+F)"),
             ("scm", "fern-git-symbolic", "Source Control (Ctrl+Shift+G)"),
+            ("debug", "fern-debug-symbolic", "Run and Debug (Ctrl+Shift+D)"),
             ("extensions", "application-x-addon-symbolic", "Extensions (Ctrl+Shift+X)"),
         ] {
             let b = flat_button(icon, tip);
@@ -545,11 +573,12 @@ impl Workbench {
             }
         });
         panel_stack.add_named(&logs.widget, Some("logs"));
+        panel_stack.add_named(&debug_view.console, Some("debug-console"));
         let panel_header = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         panel_header.add_css_class("fern-panel-header");
         let mut panel_buttons = Vec::new();
         let mut group: Option<gtk::ToggleButton> = None;
-        for (name, label) in [("terminal", "Terminal"), ("problems", "Problems"), ("references", "References"), ("run", "Run"), ("logs", "Logs")] {
+        for (name, label) in [("terminal", "Terminal"), ("problems", "Problems"), ("references", "References"), ("run", "Run"), ("logs", "Logs"), ("debug-console", "Debug Console")] {
             let b = gtk::ToggleButton::builder().label(label).build();
             b.add_css_class("flat");
             b.set_group(group.as_ref());
@@ -672,6 +701,9 @@ impl Workbench {
             run_device: RefCell::default(),
             extensions_view: extensions_view.clone(),
             logs: logs.clone(),
+            debug: debug_view.clone(),
+            debug_session: RefCell::default(),
+            breakpoints: RefCell::default(),
             v_paned,
             h_paned,
             terminals,
@@ -798,6 +830,14 @@ impl Workbench {
         wb.apply_settings();
         wb.show_sidebar_page("explorer");
         wb.update_status();
+        let w = Rc::downgrade(&wb);
+        wb.debug.eval.connect_activate(move |entry| {
+            if let Some(wb) = w.upgrade() {
+                let text = entry.text().to_string();
+                entry.set_text("");
+                wb.debug_evaluate(&text);
+            }
+        });
         let w = Rc::downgrade(&wb);
         logs_start.replace(Some(Box::new(move |i| {
             if let Some(wb) = w.upgrade() {
@@ -1087,8 +1127,28 @@ impl Workbench {
             "workspace-symbols" => self.workspace_symbols(),
             "split-editor" => self.split_editor(),
             "run-app" => self.run_app(),
-            "stop-app" => self.run_stop(),
-            "run-reload" | "run-restart" => self.run_reload(name == "run-restart"),
+            "stop-app" => match self.debug_session.borrow().is_some() {
+                true => self.stop_debug(),
+                false => self.run_stop(),
+            },
+            "run-reload" | "run-restart" => match self.debug_session.borrow().is_some() {
+                true => self.debug_reload(name == "run-restart"),
+                false => self.run_reload(name == "run-restart"),
+            },
+            "debug-continue" => self.start_debug(),
+            "debug-pause" => self.debug_step("pause"),
+            "debug-step-over" => self.debug_step("next"),
+            "debug-step-into" => self.debug_step("stepIn"),
+            "debug-step-out" => self.debug_step("stepOut"),
+            "toggle-breakpoint" => {
+                if let Some(e) = self.active_editor()
+                    && let Some(path) = e.path.borrow().clone()
+                {
+                    self.toggle_breakpoint(&path, e.cursor().0 as u32);
+                }
+            }
+            "show-debug" => self.show_sidebar_page("debug"),
+            "show-debug-console" => self.show_panel_page("debug-console"),
             "run-select-device" => self.select_device(None),
             "show-logs" => self.show_panel_page("logs"),
             "open-extensions-folder" => {
@@ -2210,6 +2270,18 @@ impl Workbench {
                 wb.run_code_action(&e, a);
             }
         })));
+        let w = Rc::downgrade(self);
+        let ew = Rc::downgrade(&editor);
+        editor.breakpoints.connect_toggle(move |line| {
+            if let (Some(wb), Some(e)) = (w.upgrade(), ew.upgrade())
+                && let Some(path) = e.path.borrow().clone()
+            {
+                wb.toggle_breakpoint(&path, line);
+            }
+        });
+        if let Some(path) = editor.path.borrow().as_ref() {
+            editor.breakpoints.set_lines(self.breakpoints.borrow().get(path).cloned().unwrap_or_default());
+        }
         // Register first: appending the first tab selects it, which refreshes the status bar.
         self.editors.borrow_mut().push(editor.clone());
         let page = self.tabs().append(&editor.root);
@@ -2400,6 +2472,10 @@ impl Workbench {
             .is_some_and(|(r, alive)| alive.get() && !r.reload.is_empty() && r.reload_on_save.contains(&lang));
         if reloads && self.settings.borrow().reload_on_save {
             self.run_reload(false);
+        }
+        let debug_reloads = self.debug_session.borrow().as_ref().is_some_and(|s| !s.spec.reload_request.is_empty() && s.spec.reload_on_save.contains(&lang));
+        if debug_reloads && self.settings.borrow().reload_on_save {
+            self.debug_reload(false);
         }
         if editor.path.borrow().as_deref() == Some(Settings::path().as_path()) {
             let (settings, error) = Settings::load();
@@ -3480,6 +3556,401 @@ impl Workbench {
         self.extensions_view.set(&self.extensions.borrow(), &self.settings.borrow().disabled_extensions, toggle);
         self.reattach_all_lsp();
         self.update_device_button();
+    }
+
+    // ---- debugging ----
+
+    fn debugger(&self) -> Option<(crate::extensions::DebuggerSpec, PathBuf)> {
+        let root = self.workspace.borrow().clone()?;
+        crate::extensions::debugger_for(&self.active_extensions(), &root).map(|d| (d, root))
+    }
+
+    /// F5: continues when paused, else starts debugging with the project's
+    /// debugger, else runs it.
+    fn start_debug(self: &Rc<Self>) {
+        let session = self.debug_session.borrow().clone();
+        if let Some(s) = session {
+            if s.stopped.get() {
+                self.debug_step("continue");
+            } else {
+                self.show_sidebar_page("debug");
+            }
+            return;
+        }
+        let Some((spec, root)) = self.debugger() else {
+            self.run_app();
+            return;
+        };
+        if spec.device {
+            self.with_device(move |wb, id| wb.launch_debug(spec, root, id));
+        } else {
+            self.launch_debug(spec, root, String::new());
+        }
+    }
+
+    /// Launch arguments: the extension's, under a launch.json
+    /// configuration of the same type, with variables filled in.
+    fn debug_arguments(&self, spec: &crate::extensions::DebuggerSpec, root: &Path, device: &str) -> Value {
+        let mut args = if spec.arguments.is_object() { spec.arguments.clone() } else { json!({}) };
+        let launch = std::fs::read_to_string(root.join(".vscode/launch.json")).ok().and_then(|t| crate::dap::parse_jsonc(&t));
+        let config = launch.as_ref().and_then(|l| l["configurations"].as_array()?.iter().find(|c| c["type"] == spec.kind.as_str()).cloned());
+        if let Some(Value::Object(c)) = config {
+            for (k, v) in c {
+                if !matches!(k.as_str(), "name" | "type" | "request") {
+                    args[k] = v;
+                }
+            }
+        }
+        let file = self.active_editor().and_then(|e| e.path.borrow().clone()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let root = root.to_string_lossy();
+        crate::dap::substitute(&args, &[("workspaceFolder", &root), ("file", &file), ("device", device)])
+    }
+
+    fn launch_debug(self: &Rc<Self>, spec: crate::extensions::DebuggerSpec, root: PathBuf, device: String) {
+        let args = self.debug_arguments(&spec, &root, &device);
+        self.save_all_quietly();
+        self.debug.clear_console();
+        self.show_sidebar_page("debug");
+        self.show_panel_page("debug-console");
+        let w = Rc::downgrade(self);
+        let adapter = match crate::dap::Adapter::start(&spec.command, &root, move |ev, body| {
+            if let Some(wb) = w.upgrade() {
+                wb.debug_event(ev, body);
+            }
+        }) {
+            Ok(a) => a,
+            Err(e) => {
+                self.toast(&format!("Could not start {}: {e}", spec.command.join(" ")));
+                return;
+            }
+        };
+        let session = Rc::new(DebugSession {
+            adapter: adapter.clone(),
+            spec: spec.clone(),
+            thread: Cell::new(1),
+            stopped: Cell::new(false),
+            frames: RefCell::default(),
+            frame: Cell::new(None),
+            configured: Cell::new(false),
+        });
+        self.debug_session.replace(Some(session));
+        let a = Rc::downgrade(&adapter);
+        self.debug.set_fetch(Some(Rc::new(move |reference, store: &gio::ListStore| {
+            let Some(a) = a.upgrade() else { return };
+            let store = store.clone();
+            glib::spawn_future_local(async move {
+                let Ok(r) = a.request("variables", json!({"variablesReference": reference})).await else { return };
+                let vars: Vec<glib::BoxedAnyObject> = r["variables"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|v| {
+                        glib::BoxedAnyObject::new(crate::debug::Var {
+                            name: v["name"].as_str().unwrap_or("").to_string(),
+                            value: v["value"].as_str().unwrap_or("").to_string(),
+                            reference: v["variablesReference"].as_i64().unwrap_or(0),
+                        })
+                    })
+                    .collect();
+                store.splice(0, store.n_items(), &vars);
+            });
+        })));
+        self.debug.status.set_text(&format!("Starting {}…", spec.name));
+        let w = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let init = adapter
+                .request(
+                    "initialize",
+                    json!({"clientID": "fern", "clientName": "Fern", "adapterID": spec.kind, "linesStartAt1": true,
+                           "columnsStartAt1": true, "pathFormat": "path", "supportsVariableType": true}),
+                )
+                .await;
+            let Some(wb) = w.upgrade() else { return };
+            match init {
+                Ok(caps) => {
+                    adapter.capabilities.replace(caps);
+                }
+                Err(e) => {
+                    wb.toast(&format!("{} did not start: {e}", spec.name));
+                    wb.end_debug();
+                    return;
+                }
+            }
+            // The launch reply may come after configurationDone.
+            let reply = adapter.request("launch", args).await;
+            if let (Err(e), Some(wb)) = (reply, w.upgrade()) {
+                wb.debug.print(&format!("Launch failed: {e}\n"), "stderr");
+                wb.toast(&format!("Launch failed: {e}"));
+                wb.end_debug();
+            }
+        });
+    }
+
+    fn debug_event(self: &Rc<Self>, ev: &str, body: &Value) {
+        let Some(s) = self.debug_session.borrow().clone() else { return };
+        match ev {
+            "initialized" => {
+                let files: Vec<PathBuf> = self.breakpoints.borrow().keys().cloned().collect();
+                for f in files {
+                    self.send_breakpoints(&s, &f);
+                }
+                // The adapter's default exception filters (uncaught ones).
+                let filters: Vec<Value> = s.adapter.capabilities.borrow()["exceptionBreakpointFilters"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|f| f["default"].as_bool() == Some(true))
+                    .map(|f| f["filter"].clone())
+                    .collect();
+                s.adapter.send("setExceptionBreakpoints", json!({"filters": filters}));
+                s.adapter.send("configurationDone", json!({}));
+                s.configured.set(true);
+                self.debug.status.set_text(&format!("{}: running", s.spec.name));
+            }
+            "output" => {
+                let category = body["category"].as_str().unwrap_or("console");
+                if category != "telemetry" {
+                    self.debug.print(body["output"].as_str().unwrap_or(""), category);
+                }
+            }
+            "thread" if body["reason"] == "started" => {
+                if let Some(t) = body["threadId"].as_i64() {
+                    s.thread.set(t);
+                }
+            }
+            "stopped" => {
+                if let Some(t) = body["threadId"].as_i64() {
+                    s.thread.set(t);
+                }
+                s.stopped.set(true);
+                let reason = body["description"].as_str().or(body["reason"].as_str()).unwrap_or("pause");
+                self.debug.status.set_text(&format!("{}: paused on {reason}", s.spec.name));
+                self.load_stack(&s);
+            }
+            "continued" => {
+                s.stopped.set(false);
+                s.frame.set(None);
+                self.debug.clear();
+                self.clear_debug_line();
+                self.debug.status.set_text(&format!("{}: running", s.spec.name));
+            }
+            "exited" => {
+                let code = body["exitCode"].as_i64().unwrap_or(0);
+                self.debug.print(&format!("Exited with code {code}.\n"), if code == 0 { "console" } else { "stderr" });
+            }
+            "terminated" | "fern.exit" => self.end_debug(),
+            _ => {}
+        }
+    }
+
+    fn load_stack(self: &Rc<Self>, s: &Rc<DebugSession>) {
+        let w = Rc::downgrade(self);
+        let s = s.clone();
+        glib::spawn_future_local(async move {
+            let Ok(r) = s.adapter.request("stackTrace", json!({"threadId": s.thread.get(), "startFrame": 0, "levels": 50})).await else { return };
+            let Some(wb) = w.upgrade() else { return };
+            let frames: Vec<Value> = r["stackFrames"].as_array().cloned().unwrap_or_default();
+            let rows: Vec<(String, String)> = frames
+                .iter()
+                .map(|f| {
+                    let place = f["source"]["path"]
+                        .as_str()
+                        .map(|p| format!("{}:{}", Path::new(p).file_name().map(|n| n.to_string_lossy()).unwrap_or_default(), f["line"]))
+                        .or_else(|| f["source"]["name"].as_str().map(String::from))
+                        .unwrap_or_default();
+                    (f["name"].as_str().unwrap_or("?").to_string(), place)
+                })
+                .collect();
+            s.frames.replace(frames.clone());
+            let w2 = Rc::downgrade(&wb);
+            wb.debug.set_stack(&rows, move |i| {
+                if let Some(wb) = w2.upgrade() {
+                    wb.select_frame(i);
+                }
+            });
+            // The first frame in the project's files; SDK frames only open
+            // when clicked.
+            let root = wb.workspace.borrow().clone();
+            let ours = frames.iter().position(|f| {
+                f["source"]["path"].as_str().is_some_and(|p| root.as_ref().is_some_and(|r| Path::new(p).starts_with(r)))
+            });
+            if let Some(i) = ours {
+                wb.select_frame(i);
+            }
+        });
+    }
+
+    fn select_frame(self: &Rc<Self>, index: usize) {
+        let Some(s) = self.debug_session.borrow().clone() else { return };
+        let Some(frame) = s.frames.borrow().get(index).cloned() else { return };
+        let id = frame["id"].as_i64();
+        s.frame.set(id);
+        self.clear_debug_line();
+        if let Some(path) = frame["source"]["path"].as_str().map(PathBuf::from).filter(|p| p.is_file()) {
+            let line = frame["line"].as_i64().unwrap_or(1) as i32 - 1;
+            let col = frame["column"].as_i64().unwrap_or(1) as i32 - 1;
+            self.open_location(&path, line, col.max(0));
+            let path = path.canonicalize().unwrap_or(path);
+            for e in self.editors.borrow().iter() {
+                if e.path.borrow().as_deref() == Some(path.as_path()) {
+                    e.set_debug_line(Some(line as u32));
+                }
+            }
+        }
+        let Some(id) = id else { return };
+        let w = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let Ok(r) = s.adapter.request("scopes", json!({"frameId": id})).await else { return };
+            let Some(wb) = w.upgrade() else { return };
+            let scopes = r["scopes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|sc| crate::debug::Var {
+                    name: sc["name"].as_str().unwrap_or("").to_string(),
+                    value: String::new(),
+                    reference: sc["variablesReference"].as_i64().unwrap_or(0),
+                })
+                .collect();
+            wb.debug.set_scopes(scopes);
+        });
+    }
+
+    fn clear_debug_line(&self) {
+        for e in self.editors.borrow().iter() {
+            e.set_debug_line(None);
+        }
+    }
+
+    /// continue, next, stepIn, stepOut or pause.
+    fn debug_step(self: &Rc<Self>, command: &str) {
+        let Some(s) = self.debug_session.borrow().clone() else {
+            if command == "continue" {
+                self.start_debug();
+            } else {
+                self.toast("Not debugging: press F5");
+            }
+            return;
+        };
+        if command == "pause" {
+            if !s.stopped.get() {
+                s.adapter.send("pause", json!({"threadId": s.thread.get()}));
+            }
+            return;
+        }
+        if !s.stopped.get() {
+            return;
+        }
+        s.adapter.send(command, json!({"threadId": s.thread.get()}));
+    }
+
+    fn debug_reload(&self, full: bool) {
+        let Some(s) = self.debug_session.borrow().clone() else { return };
+        let request = if full { &s.spec.restart_request } else { &s.spec.reload_request };
+        if request.is_empty() {
+            self.toast(&format!("{} cannot {}", s.spec.name, if full { "restart" } else { "reload" }));
+            return;
+        }
+        s.adapter.send(request, json!({}));
+        self.debug.status.set_text(&format!("{}: {}", s.spec.name, if full { "restarting…" } else { "reloading…" }));
+    }
+
+    fn stop_debug(self: &Rc<Self>) {
+        let Some(s) = self.debug_session.borrow().clone() else { return };
+        s.adapter.send("disconnect", json!({"terminateDebuggee": true}));
+        self.debug.status.set_text(&format!("{}: stopping…", s.spec.name));
+        // An adapter that does not end on its own is stopped.
+        let w = Rc::downgrade(self);
+        let weak = Rc::downgrade(&s);
+        glib::timeout_add_local_once(std::time::Duration::from_secs(3), move || {
+            if let (Some(wb), Some(s)) = (w.upgrade(), weak.upgrade())
+                && wb.debug_session.borrow().as_ref().is_some_and(|c| Rc::ptr_eq(c, &s))
+            {
+                wb.end_debug();
+            }
+        });
+    }
+
+    fn end_debug(&self) {
+        if self.debug_session.take().is_none() {
+            return;
+        }
+        self.debug.set_fetch(None);
+        self.debug.clear();
+        self.clear_debug_line();
+        self.debug.status.set_text("Not debugging. Press F5 to start.");
+    }
+
+    fn debug_evaluate(self: &Rc<Self>, expression: &str) {
+        if expression.trim().is_empty() {
+            return;
+        }
+        let Some(s) = self.debug_session.borrow().clone() else {
+            self.toast("Not debugging: press F5");
+            return;
+        };
+        self.debug.print(&format!("> {expression}\n"), "input");
+        let w = Rc::downgrade(self);
+        let expression = expression.to_string();
+        glib::spawn_future_local(async move {
+            let mut args = json!({"expression": expression, "context": "repl"});
+            if let Some(f) = s.frame.get() {
+                args["frameId"] = json!(f);
+            }
+            let r = s.adapter.request("evaluate", args).await;
+            let Some(wb) = w.upgrade() else { return };
+            match r {
+                Ok(v) => wb.debug.print(&format!("{}\n", v["result"].as_str().unwrap_or("")), "console"),
+                Err(e) => wb.debug.print(&format!("{e}\n"), "stderr"),
+            }
+        });
+    }
+
+    fn send_breakpoints(&self, s: &DebugSession, path: &Path) {
+        let lines: Vec<Value> = self.breakpoints.borrow().get(path).into_iter().flatten().map(|l| json!({"line": l + 1})).collect();
+        s.adapter.send("setBreakpoints", json!({"source": {"path": path, "name": path.file_name().map(|n| n.to_string_lossy())}, "breakpoints": lines}));
+    }
+
+    fn toggle_breakpoint(self: &Rc<Self>, path: &Path, line: u32) {
+        {
+            let mut bps = self.breakpoints.borrow_mut();
+            let set = bps.entry(path.to_path_buf()).or_default();
+            if !set.remove(&line) {
+                set.insert(line);
+            }
+            if set.is_empty() {
+                bps.remove(path);
+            }
+        }
+        self.breakpoints_changed(path);
+    }
+
+    fn breakpoints_changed(self: &Rc<Self>, path: &Path) {
+        let lines = self.breakpoints.borrow().get(path).cloned().unwrap_or_default();
+        for e in self.editors.borrow().iter() {
+            if e.path.borrow().as_deref() == Some(path) {
+                e.breakpoints.set_lines(lines.clone());
+            }
+        }
+        let s = self.debug_session.borrow().clone();
+        if let Some(s) = s.filter(|s| s.configured.get()) {
+            self.send_breakpoints(&s, path);
+        }
+        let (w, w2) = (Rc::downgrade(self), Rc::downgrade(self));
+        self.debug.set_breakpoints(
+            &self.breakpoints.borrow(),
+            self.workspace.borrow().as_deref(),
+            Rc::new(move |p, l| {
+                if let Some(wb) = w.upgrade() {
+                    wb.open_location(&p, l as i32, 0);
+                }
+            }),
+            Rc::new(move |p, l| {
+                if let Some(wb) = w2.upgrade() {
+                    wb.toggle_breakpoint(&p, l);
+                }
+            }),
+        );
     }
 
     // ---- run (F5) ----

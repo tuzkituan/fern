@@ -23,6 +23,7 @@ pub struct Extension {
     pub command: Vec<CommandSpec>,
     pub log: Vec<LogSpec>,
     pub color: Vec<ColorSpec>,
+    pub debugger: Vec<DebuggerSpec>,
     pub snippets: Vec<SnippetFile>,
     /// Where it was loaded from (None for a built-in).
     #[serde(skip)]
@@ -87,6 +88,27 @@ pub struct RunnerSpec {
     /// Saving a file of these languages reloads.
     pub reload_on_save: Vec<String>,
     pub devices: Option<DeviceList>,
+}
+
+/// A debug adapter (DAP) and how to launch a program with it (F5).
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct DebuggerSpec {
+    pub name: String,
+    /// The `type` of matching `.vscode/launch.json` configurations.
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub activation: Vec<String>,
+    pub command: Vec<String>,
+    /// Asks for a device first; `${device}` in the arguments is its id.
+    pub device: bool,
+    /// Launch arguments; `${workspaceFolder}`, `${file}` and `${device}`
+    /// are filled in. A launch.json configuration of this type wins.
+    pub arguments: Value,
+    /// Custom requests for reload and restart (Flutter's hotReload).
+    pub reload_request: String,
+    pub restart_request: String,
+    pub reload_on_save: Vec<String>,
 }
 
 /// A color literal format, for swatches: a regex with named groups (see
@@ -506,6 +528,11 @@ pub fn device_list_for(exts: &[Extension], root: &Path) -> Option<DeviceList> {
         .or_else(|| exts.iter().filter_map(|e| e.devices.clone()).find(|d| active_in(&d.activation, root)))
 }
 
+/// The debugger for a project (F5), if an extension has one for it.
+pub fn debugger_for(exts: &[Extension], root: &Path) -> Option<DebuggerSpec> {
+    exts.iter().flat_map(|e| e.debugger.iter()).find(|d| active_in(&d.activation, root)).cloned()
+}
+
 /// The palette commands extensions add for this project.
 pub fn commands_for(exts: &[Extension], root: &Path) -> Vec<CommandSpec> {
     exts.iter().flat_map(|e| e.command.iter()).filter(|c| active_in(&c.activation, root)).cloned().collect()
@@ -681,6 +708,21 @@ mod tests {
         let list = device_list_for(&e, &dir).unwrap();
         let out = "List of devices attached\nemulator-5554          device product:sdk model:sdk_gphone16k_x86_64 device:emu64xa transport_id:1\nR5CT unauthorized usb:1-1 transport_id:2\n";
         assert_eq!(parse_devices(out, &list), [Device { id: "emulator-5554".into(), name: "sdk gphone16k x86 64".into(), detail: "emulator-5554".into() }]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn dart_debuggers() {
+        let e = exts();
+        let dir = std::env::temp_dir().join(format!("fern-dbg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("pubspec.yaml"), "name: x\n").unwrap();
+        let d = debugger_for(&e, &dir).unwrap();
+        assert_eq!((d.name.as_str(), d.command[1].as_str(), d.device), ("Dart", "debug_adapter", false));
+        std::fs::write(dir.join("pubspec.yaml"), "dependencies:\n  flutter:\n    sdk: flutter\n").unwrap();
+        let f = debugger_for(&e, &dir).unwrap();
+        assert_eq!((f.name.as_str(), f.device, f.reload_request.as_str()), ("Flutter", true, "hotReload"));
+        assert_eq!(f.arguments["deviceId"], "${device}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

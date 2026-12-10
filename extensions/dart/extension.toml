@@ -1,6 +1,6 @@
 # Dart and Flutter: the analysis server that ships with the SDK.
 name = "dart"
-description = "Dart and Flutter: the analysis server, closing labels, Flutter snippets, and running apps on a device with hot reload"
+description = "Dart and Flutter: the analysis server, closing labels, Flutter snippets, color swatches, running and debugging apps on a device with hot reload"
 
 [[language_server]]
 name = "dart"
@@ -87,3 +87,33 @@ blueGrey = "#607D8B"
 black = "#000000"
 white = "#FFFFFF"
 transparent = "#00000000"
+
+# F5 debugs: Flutter apps on a device, other Dart programs from the open file.
+[[debugger]]
+name = "Flutter"
+type = "dart"
+activation = ["pubspec.yaml#sdk: flutter"]
+command = ["flutter", "debug-adapter"]
+device = true
+reload_request = "hotReload"
+restart_request = "hotRestart"
+reload_on_save = ["dart"]
+
+[debugger.arguments]
+program = "lib/main.dart"
+cwd = "${workspaceFolder}"
+deviceId = "${device}"
+debugSdkLibraries = false
+debugExternalPackageLibraries = false
+
+[[debugger]]
+name = "Dart"
+type = "dart"
+activation = ["pubspec.yaml"]
+command = ["dart", "debug_adapter"]
+
+[debugger.arguments]
+program = "${file}"
+cwd = "${workspaceFolder}"
+debugSdkLibraries = false
+debugExternalPackageLibraries = false
