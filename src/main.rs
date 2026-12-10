@@ -12,6 +12,7 @@ mod git;
 mod intel;
 mod keymap;
 mod lsp;
+mod tasks;
 mod markdown;
 mod multicursor;
 mod outline;

@@ -37,6 +37,8 @@ pub const BINDINGS: &[Binding] = &[
     b("ctrl+p", "quick-open", Global),
     b("ctrl+`", "toggle-terminal", Global),
     b("ctrl+shift+`", "new-terminal", Global),
+    b("ctrl+shift+5", "split-terminal", Global),
+    b("ctrl+shift+b", "run-build-task", Global),
     b("ctrl+b", "toggle-sidebar", Global),
     b("ctrl+j", "toggle-panel", Global),
     b("ctrl+shift+e", "show-explorer", Global),

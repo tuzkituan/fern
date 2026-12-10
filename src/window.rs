@@ -110,6 +110,12 @@ pub const COMMANDS: &[Command] = &[
     Command { title: "Git: Checkout to…", action: "checkout" },
     Command { title: "Go to Next Change", action: "next-change" },
     Command { title: "Go to Previous Change", action: "prev-change" },
+    Command { title: "Tasks: Run Task", action: "run-task" },
+    Command { title: "Tasks: Run Build Task", action: "run-build-task" },
+    Command { title: "Tasks: Run Test Task", action: "run-test-task" },
+    Command { title: "Tasks: Rerun Last Task", action: "rerun-task" },
+    Command { title: "Terminal: Split Terminal", action: "split-terminal" },
+    Command { title: "Terminal: Kill the Active Terminal", action: "kill-terminal" },
     Command { title: "Git: Sync", action: "git-sync" },
     Command { title: "Git: Stash", action: "git-stash" },
     Command { title: "Git: Stash (Include Untracked)", action: "git-stash-untracked" },
@@ -218,6 +224,9 @@ pub struct Workbench {
     sidebar_stack: gtk::Stack,
     sections: Rc<crate::outline::Sections>,
     previews: RefCell<Vec<Rc<crate::markdown::Preview>>>,
+    /// Problems the last task's output named, beside the language servers'.
+    task_problems: RefCell<Vec<(PathBuf, lsp::Diag)>>,
+    last_task: RefCell<Option<crate::tasks::Task>>,
     toolbar: adw::ToolbarView,
     activity_bar: gtk::Box,
     /// Zen mode: what to restore (sidebar shown, panel shown).
@@ -560,6 +569,8 @@ impl Workbench {
             sidebar_stack,
             sections,
             previews: RefCell::default(),
+            task_problems: RefCell::default(),
+            last_task: RefCell::default(),
             toolbar: toolbar.clone(),
             activity_bar: activity_bar.clone(),
             zen: RefCell::default(),
@@ -997,6 +1008,18 @@ impl Workbench {
                     self.terminals.focus();
                 }
             }
+            "split-terminal" => {
+                self.show_panel_page("terminal");
+                self.terminals.split(self.workspace.borrow().as_deref());
+            }
+            "kill-terminal" => self.terminals.kill_current(),
+            "run-task" => self.pick_task(None),
+            "run-build-task" => self.pick_task(Some(crate::tasks::Group::Build)),
+            "run-test-task" => self.pick_task(Some(crate::tasks::Group::Test)),
+            "rerun-task" => match self.last_task.borrow().clone() {
+                Some(t) => self.run_task(t),
+                None => self.pick_task(None),
+            },
             "new-terminal" => {
                 self.show_panel_page("terminal");
                 self.terminals.spawn(self.workspace.borrow().as_deref());
@@ -1198,6 +1221,15 @@ impl Workbench {
         let (first, first_box) = self.groups.borrow()[0].clone();
         self.wire_group(&first, &first_box);
 
+        let w = Rc::downgrade(self);
+        self.terminals.on_open.replace(Some(Rc::new(move |path, line, col| {
+            let Some(wb) = w.upgrade() else { return };
+            if let Some(e) = wb.open_file(&path)
+                && line > 0 {
+                    e.goto(line as i32 - 1, col.saturating_sub(1) as i32);
+                    e.view.grab_focus();
+                }
+        })));
         let w = Rc::downgrade(self);
         self.terminals.view.connect_n_pages_notify(move |v| {
             let Some(wb) = w.upgrade() else { return };
@@ -2366,14 +2398,78 @@ impl Workbench {
         self.problems_timer.replace(Some(id));
     }
 
+    /// Tasks: Run Task (or Ctrl+Shift+B, the default build task).
+    fn pick_task(self: &Rc<Self>, group: Option<crate::tasks::Group>) {
+        let Some(root) = self.workspace.borrow().clone() else {
+            self.toast("Open a folder to run its tasks");
+            return;
+        };
+        let tasks: Vec<crate::tasks::Task> =
+            crate::tasks::detect(&root).into_iter().filter(|t| group.is_none_or(|g| t.group == g)).collect();
+        if tasks.is_empty() {
+            self.toast("No tasks found (Cargo, package.json, pubspec.yaml, Makefile or .vscode/tasks.json)");
+            return;
+        }
+        if group == Some(crate::tasks::Group::Build)
+            && let Some(t) = tasks.iter().find(|t| t.default) {
+                self.run_task(t.clone());
+                return;
+            }
+        let items = tasks.iter().map(|t| (t.label.clone(), if t.label == t.command { String::new() } else { t.command.clone() })).collect();
+        let w = Rc::downgrade(self);
+        palette::pick(&self.window, "Select the task to run", items, move |i| {
+            if let Some(wb) = w.upgrade() {
+                wb.run_task(tasks[i].clone());
+            }
+        });
+    }
+
+    fn run_task(self: &Rc<Self>, task: crate::tasks::Task) {
+        let Some(root) = self.workspace.borrow().clone() else { return };
+        self.save_all_quietly();
+        self.last_task.replace(Some(task.clone()));
+        self.show_panel_page("terminal");
+        self.status.message.set_text(&format!("⟳ {}", task.label));
+        let w = Rc::downgrade(self);
+        let label = task.label.clone();
+        let cwd = root.clone();
+        self.terminals.run_task(&task.label, &task.command, &root, move |ok, output| {
+            let Some(wb) = w.upgrade() else { return };
+            wb.status.message.set_text("");
+            let found = crate::tasks::problems(&output, &cwd);
+            let errors = found.iter().filter(|(_, d)| d.severity == 1).count();
+            wb.task_problems.replace(found);
+            wb.rebuild_problems();
+            let msg = match (ok, errors) {
+                (true, 0) => format!("{label} finished"),
+                (_, 0) => format!("{label} failed"),
+                (_, n) => format!("{label}: {n} error{} (see Problems)", if n == 1 { "" } else { "s" }),
+            };
+            wb.toast(&msg);
+        });
+    }
+
     fn rebuild_problems(&self) {
         const MAX_ROWS: usize = 1000;
         self.problems.remove_all();
         let mut rows = Vec::new();
         let (mut errors, mut warnings) = (0, 0);
         let root = self.workspace.borrow().clone();
-        for (uri, diags) in self.lsp.diagnostics.borrow().iter() {
-            let Some(path) = lsp::path_for(uri) else { continue };
+        let lsp_diags = self.lsp.diagnostics.borrow();
+        let task_diags = self.task_problems.borrow();
+        let mut by_file: Vec<(PathBuf, Vec<&lsp::Diag>)> = lsp_diags
+            .iter()
+            .filter_map(|(uri, diags)| Some((lsp::path_for(uri)?, diags.iter().collect())))
+            .collect();
+        for (path, d) in task_diags.iter() {
+            match by_file.iter_mut().find(|(p, _)| p == path) {
+                // The language server already says the same thing.
+                Some((_, v)) if v.iter().any(|o| o.range[..2] == d.range[..2] && o.message.lines().next() == d.message.lines().next()) => {}
+                Some((_, v)) => v.push(d),
+                None => by_file.push((path.clone(), vec![d])),
+            }
+        }
+        for (path, diags) in by_file {
             let shown = root.as_ref().and_then(|r| path.strip_prefix(r).ok()).unwrap_or(&path).to_string_lossy().into_owned();
             for d in diags {
                 match d.severity {
