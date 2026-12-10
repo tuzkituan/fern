@@ -1,0 +1,294 @@
+//! `FernView`: the source view with the extras GtkSourceView lacks, drawn
+//! for the visible lines only: indent guides, secondary cursors and their
+//! selections, and the "⋯" marker after a folded line.
+
+use adw::prelude::*;
+use gtk::subclass::prelude::*;
+use gtk::{gdk, glib, graphene, gsk};
+use sourceview5::prelude::*;
+use sourceview5::subclass::prelude::*;
+use std::cell::{Cell, RefCell};
+
+/// A secondary cursor: insert point and selection bound.
+pub type Cursor = (gtk::TextMark, gtk::TextMark);
+
+mod imp {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct FernView {
+        pub cursors: RefCell<Vec<Cursor>>,
+        pub guides: Cell<bool>,
+        /// Marks at the start of each folded header line.
+        pub folds: RefCell<Vec<gtk::TextMark>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for FernView {
+        const NAME: &'static str = "FernView";
+        type Type = super::FernView;
+        type ParentType = sourceview5::View;
+    }
+
+    impl ObjectImpl for FernView {
+        fn constructed(&self) {
+            self.parent_constructed();
+            // I-beam over the text, as any editor.
+            self.obj().set_cursor_from_name(Some("text"));
+        }
+    }
+    impl WidgetImpl for FernView {}
+    impl ViewImpl for FernView {}
+
+    impl TextViewImpl for FernView {
+        fn snapshot_layer(&self, layer: gtk::TextViewLayer, snapshot: gtk::Snapshot) {
+            self.parent_snapshot_layer(layer, snapshot.clone());
+            let view = self.obj();
+            match layer {
+                gtk::TextViewLayer::BelowText => {
+                    if self.guides.get() {
+                        draw_guides(&view, &snapshot);
+                    }
+                    draw_selections(&view, &self.cursors.borrow(), &snapshot);
+                }
+                gtk::TextViewLayer::AboveText => {
+                    draw_carets(&view, &self.cursors.borrow(), &snapshot);
+                    draw_folds(&view, &self.folds.borrow(), &snapshot);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+glib::wrapper! {
+    pub struct FernView(ObjectSubclass<imp::FernView>)
+        @extends sourceview5::View, gtk::TextView, gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget, gtk::Scrollable;
+}
+
+impl FernView {
+    pub fn with_buffer(buffer: &sourceview5::Buffer) -> Self {
+        glib::Object::builder().property("buffer", buffer).build()
+    }
+
+    pub fn set_guides(&self, on: bool) {
+        self.imp().guides.set(on);
+        self.queue_draw();
+    }
+
+    pub fn cursors(&self) -> std::cell::Ref<'_, Vec<Cursor>> {
+        self.imp().cursors.borrow()
+    }
+
+    pub fn cursors_mut(&self) -> std::cell::RefMut<'_, Vec<Cursor>> {
+        self.imp().cursors.borrow_mut()
+    }
+
+    pub fn set_folds(&self, headers: Vec<gtk::TextMark>) {
+        self.imp().folds.replace(headers);
+        self.queue_draw();
+    }
+}
+
+/// Width of one space in the view's font.
+pub fn char_width(view: &impl IsA<gtk::Widget>) -> f32 {
+    let layout = view.create_pango_layout(Some("          "));
+    layout.pixel_size().0 as f32 / 10.0
+}
+
+/// Indentation of the line at `it` in columns, or None for a blank line.
+pub fn line_indent(it: &gtk::TextIter, tab: usize) -> Option<usize> {
+    let mut i = *it;
+    i.set_line_offset(0);
+    let mut col = 0;
+    loop {
+        if i.ends_line() {
+            return None;
+        }
+        match i.char() {
+            ' ' => col += 1,
+            '\t' => col += tab - col % tab,
+            _ => return Some(col),
+        }
+        if !i.forward_char() {
+            return None;
+        }
+    }
+}
+
+fn fg(view: &FernView, alpha: f32) -> gdk::RGBA {
+    let c = view.color();
+    gdk::RGBA::new(c.red(), c.green(), c.blue(), alpha)
+}
+
+fn draw_guides(view: &FernView, snapshot: &gtk::Snapshot) {
+    let buffer = view.buffer();
+    let tab = view.tab_width().max(1) as usize;
+    let unit = if view.indent_width() > 0 { view.indent_width() as usize } else { tab };
+    let cw = char_width(view);
+    let rect = view.visible_rect();
+    let (first, _) = view.line_at_y(rect.y());
+    let (last, _) = view.line_at_y(rect.y() + rect.height());
+    let (a, b) = (first.line(), last.line());
+    // Look a little past both ends so blank lines at the edges resolve.
+    let lo = (a - 50).max(0);
+    let hi = (b + 50).min(buffer.line_count() - 1);
+    let raw: Vec<Option<usize>> =
+        (lo..=hi).map(|l| buffer.iter_at_line(l).and_then(|it| line_indent(&it, tab))).collect();
+    let resolved = resolve_blank(&raw);
+
+    // The innermost block around the caret gets the brighter guide.
+    let caret = buffer.iter_at_mark(&buffer.get_insert()).line();
+    let mut active: Option<(usize, i32, i32)> = None;
+    if (lo..=hi).contains(&caret) {
+        let ci = (caret - lo) as usize;
+        let mut ind = resolved[ci];
+        if let Some(next) = resolved.get(ci + 1)
+            && raw[ci].is_some() && *next > ind {
+                ind = *next;
+            }
+        if ind > 0 {
+            let col = (ind - 1) / unit * unit;
+            let inside = |i: usize| resolved[i] > col;
+            let (mut s, mut e) = (ci, ci);
+            if raw[ci].is_some() && resolved[ci] <= col {
+                s = ci + 1;
+                e = ci + 1;
+            }
+            while s > 0 && inside(s - 1) {
+                s -= 1;
+            }
+            while e + 1 < resolved.len() && inside(e + 1) {
+                e += 1;
+            }
+            active = Some((col, lo + s as i32, lo + e as i32));
+        }
+    }
+
+    let dim = fg(view, 0.13);
+    let bright = fg(view, 0.42);
+    for line in a..=b {
+        let Some(start) = buffer.iter_at_line(line) else { continue };
+        let indent = resolved[(line - lo) as usize];
+        if indent == 0 {
+            continue;
+        }
+        let x0 = view.iter_location(&start).x() as f32;
+        let (y, h) = view.line_yrange(&start);
+        let mut col = 0;
+        while col < indent {
+            let on = active.is_some_and(|(c, s, e)| c == col && line >= s && line <= e);
+            let r = graphene::Rect::new(x0 + col as f32 * cw, y as f32, 1.0, h as f32);
+            snapshot.append_color(if on { &bright } else { &dim }, &r);
+            col += unit;
+        }
+    }
+}
+
+/// Blank lines take the smaller indent of their nearest non-blank neighbours.
+pub fn resolve_blank(raw: &[Option<usize>]) -> Vec<usize> {
+    let n = raw.len();
+    let mut prev = vec![0; n];
+    let mut next = vec![0; n];
+    let mut p = 0;
+    for i in 0..n {
+        if let Some(v) = raw[i] {
+            p = v;
+        }
+        prev[i] = p;
+    }
+    let mut q = 0;
+    for i in (0..n).rev() {
+        if let Some(v) = raw[i] {
+            q = v;
+        }
+        next[i] = q;
+    }
+    (0..n).map(|i| raw[i].unwrap_or(prev[i].min(next[i]))).collect()
+}
+
+fn selection_color() -> gdk::RGBA {
+    let a = adw::StyleManager::default().accent_color_rgba();
+    gdk::RGBA::new(a.red(), a.green(), a.blue(), 0.3)
+}
+
+fn draw_selections(view: &FernView, cursors: &[Cursor], snapshot: &gtk::Snapshot) {
+    let buffer = view.buffer();
+    let color = selection_color();
+    for (ins, sel) in cursors {
+        let (mut s, mut e) = (buffer.iter_at_mark(ins), buffer.iter_at_mark(sel));
+        if s == e {
+            continue;
+        }
+        if s > e {
+            std::mem::swap(&mut s, &mut e);
+        }
+        let mut cur = s;
+        loop {
+            let mut line_end = cur;
+            if !line_end.ends_line() {
+                line_end.forward_to_line_end();
+            }
+            let stop = if line_end > e { e } else { line_end };
+            let a = view.iter_location(&cur);
+            let b = view.iter_location(&stop);
+            let (y, h) = view.line_yrange(&cur);
+            // Show the newline as a little extra width, like a real selection.
+            let extra = if stop == line_end && stop < e { 6 } else { 0 };
+            let w = (b.x() - a.x() + extra).max(1);
+            snapshot.append_color(&color, &graphene::Rect::new(a.x() as f32, y as f32, w as f32, h as f32));
+            if stop >= e || !cur.forward_line() {
+                break;
+            }
+        }
+    }
+}
+
+fn draw_carets(view: &FernView, cursors: &[Cursor], snapshot: &gtk::Snapshot) {
+    let buffer = view.buffer();
+    let color = fg(view, 1.0);
+    for (ins, _) in cursors {
+        let loc = view.iter_location(&buffer.iter_at_mark(ins));
+        snapshot.append_color(&color, &graphene::Rect::new(loc.x() as f32, loc.y() as f32, 2.0, loc.height() as f32));
+    }
+}
+
+fn draw_folds(view: &FernView, folds: &[gtk::TextMark], snapshot: &gtk::Snapshot) {
+    let buffer = view.buffer();
+    let rect = view.visible_rect();
+    let cw = char_width(view);
+    for mark in folds {
+        let mut it = buffer.iter_at_mark(mark);
+        if !it.ends_line() {
+            it.forward_to_line_end();
+        }
+        let loc = view.iter_location(&it);
+        let (y, h) = view.line_yrange(&it);
+        if y + h < rect.y() || y > rect.y() + rect.height() {
+            continue;
+        }
+        let x = loc.x() as f32 + cw;
+        let pill = graphene::Rect::new(x, y as f32 + 2.0, cw * 3.0, h as f32 - 4.0);
+        snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(pill, 3.0));
+        snapshot.append_color(&fg(view, 0.14), &pill);
+        snapshot.pop();
+        let layout = view.create_pango_layout(Some("⋯"));
+        let (tw, th) = layout.pixel_size();
+        snapshot.save();
+        snapshot.translate(&graphene::Point::new(x + (cw * 3.0 - tw as f32) / 2.0, y as f32 + (h - th) as f32 / 2.0));
+        snapshot.append_layout(&layout, &fg(view, 0.75));
+        snapshot.restore();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blank_lines_take_the_smaller_neighbour() {
+        let raw = [Some(0), Some(4), None, Some(8), None, Some(0)];
+        assert_eq!(resolve_blank(&raw), vec![0, 4, 4, 8, 0, 0]);
+    }
+}

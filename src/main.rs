@@ -2,16 +2,20 @@
 #![allow(clippy::type_complexity)]
 
 mod diff;
+mod editing;
 mod editor;
 mod explorer;
+mod folding;
 mod git;
 mod keymap;
 mod lsp;
+mod multicursor;
 mod palette;
 mod search;
 mod settings;
 mod settings_page;
 mod terminal;
+mod view;
 mod window;
 
 use adw::prelude::*;

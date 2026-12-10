@@ -1,6 +1,7 @@
 //! The workbench: activity bar, sidebar, editor tabs, bottom panel and
 //! status bar, plus every window action.
 
+use crate::multicursor;
 use crate::editor::Editor;
 use crate::diff::DiffView;
 use crate::explorer::{Explorer, toast};
@@ -58,6 +59,17 @@ pub const COMMANDS: &[Command] = &[
     Command { title: "Copy Line Down", action: "copy-line-down" },
     Command { title: "Expand Line Selection", action: "select-line" },
     Command { title: "Add Selection to Next Find Match", action: "select-next-match" },
+    Command { title: "Add Cursor Above", action: "add-cursor-above" },
+    Command { title: "Add Cursor Below", action: "add-cursor-below" },
+    Command { title: "Select All Occurrences of Find Match", action: "select-all-matches" },
+    Command { title: "Cursor Undo", action: "cursor-undo" },
+    Command { title: "Add Cursors to Line Ends", action: "cursors-line-ends" },
+    Command { title: "Fold", action: "fold" },
+    Command { title: "Unfold", action: "unfold" },
+    Command { title: "Fold All", action: "fold-all" },
+    Command { title: "Unfold All", action: "unfold-all" },
+    Command { title: "Fold Recursively", action: "fold-recursive" },
+    Command { title: "Unfold Recursively", action: "unfold-recursive" },
     Command { title: "Indent Line", action: "indent" },
     Command { title: "Outdent Line", action: "outdent" },
     Command { title: "Trim Trailing Whitespace", action: "trim-whitespace" },
@@ -696,7 +708,9 @@ impl Workbench {
             "move-line-up", "move-line-down", "copy-line-up", "copy-line-down", "select-line", "select-next-match",
             "indent", "outdent", "jump-to-bracket", "cut-line", "copy-line", "redo", "trim-whitespace", "format",
             "rename", "complete", "find", "replace", "find-next", "find-prev", "goto-symbol", "goto-definition",
-            "next-problem", "prev-problem", "save", "save-as",
+            "next-problem", "prev-problem", "save", "save-as", "add-cursor-above", "add-cursor-below",
+            "select-all-matches", "cursor-undo", "cursors-line-ends", "paste", "fold", "unfold", "fold-all",
+            "unfold-all", "fold-recursive", "unfold-recursive",
         ];
         if editor_cmds.contains(&name) && editor.is_none() {
             return false;
@@ -714,7 +728,40 @@ impl Workbench {
                 "copy-line-up" => { e.shift_lines(false, true); true }
                 "copy-line-down" => { e.shift_lines(true, true); true }
                 "select-line" => { e.select_line(); true }
-                "select-next-match" => { e.select_next_match(); true }
+                "select-next-match" => {
+                    if !multicursor::add_next_match(&e.view) {
+                        e.select_next_match();
+                    }
+                    true
+                }
+                "add-cursor-above" => { multicursor::add_vertical(&e.view, true); true }
+                "add-cursor-below" => { multicursor::add_vertical(&e.view, false); true }
+                "select-all-matches" => { multicursor::select_all_matches(&e.view); true }
+                "cursor-undo" => { multicursor::undo_last(&e.view); true }
+                "cursors-line-ends" => { multicursor::cursors_at_line_ends(&e.view); true }
+                "cut-line" | "copy-line" if multicursor::active(&e.view) => {
+                    let text = multicursor::texts(&e.view).join("\n");
+                    e.view.clipboard().set_text(&text);
+                    if name == "cut-line" {
+                        multicursor::delete_selections(&e.view);
+                    }
+                    true
+                }
+                "paste" if multicursor::active(&e.view) => {
+                    let view = e.view.clone();
+                    glib::spawn_future_local(async move {
+                        if let Ok(Some(text)) = view.clipboard().read_text_future().await {
+                            multicursor::paste(&view, &text);
+                        }
+                    });
+                    true
+                }
+                "fold" => { e.folding.fold_at_caret(); true }
+                "unfold" => { e.folding.unfold_at_caret(); true }
+                "fold-all" => { e.folding.fold_all(); true }
+                "unfold-all" => { e.folding.unfold_all(); true }
+                "fold-recursive" => { e.folding.fold_recursive(true); true }
+                "unfold-recursive" => { e.folding.fold_recursive(false); true }
                 "indent" => { e.indent(true); true }
                 "outdent" => { e.indent(false); true }
                 "jump-to-bracket" => { e.jump_to_bracket(); true }

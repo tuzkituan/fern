@@ -1,8 +1,12 @@
 //! One editor tab: a source view with minimap, find/replace bar, file state
 //! and its link to a language server.
 
+use crate::editing::{AutoClose, BracketColors};
+use crate::folding::Folding;
 use crate::lsp::{Diag, client::Client, providers, uri_for};
+use crate::multicursor;
 use crate::settings::Settings;
+use crate::view::FernView;
 use adw::prelude::*;
 use gtk::{glib, pango};
 use serde_json::json;
@@ -23,7 +27,7 @@ pub struct FindBar {
 
 pub struct Editor {
     pub root: gtk::Box,
-    pub view: sourceview5::View,
+    pub view: FernView,
     pub buffer: sourceview5::Buffer,
     map: sourceview5::Map,
     pub path: RefCell<Option<PathBuf>>,
@@ -39,13 +43,19 @@ pub struct Editor {
     git_timer: RefCell<Option<glib::SourceId>>,
     diagnostics: RefCell<Vec<Diag>>,
     pub find: FindBar,
+    pub folding: Rc<Folding>,
+    auto_close: AutoClose,
+    auto_close_on: Cell<bool>,
+    brackets: Rc<BracketColors>,
+    brackets_on: Cell<bool>,
+    fold_timer: RefCell<Option<glib::SourceId>>,
 }
 
 impl Editor {
     pub fn new(settings: &Settings, untitled: u32) -> Rc<Editor> {
         let buffer = sourceview5::Buffer::new(None);
         buffer.set_highlight_matching_brackets(true);
-        let view = sourceview5::View::with_buffer(&buffer);
+        let view = FernView::with_buffer(&buffer);
         view.set_show_line_numbers(true);
         view.set_auto_indent(true);
         view.set_indent_on_tab(true);
@@ -87,6 +97,9 @@ impl Editor {
             buffer.tag_table().add(&tag);
         }
 
+        let folding = Folding::new(&buffer, &view);
+        let brackets = Rc::new(BracketColors::new(&buffer));
+        let vadj = scrolled.vadjustment();
         let editor = Rc::new(Editor {
             root,
             view,
@@ -104,6 +117,12 @@ impl Editor {
             git_timer: RefCell::default(),
             diagnostics: RefCell::default(),
             find,
+            folding,
+            auto_close: AutoClose::default(),
+            auto_close_on: Cell::new(true),
+            brackets,
+            brackets_on: Cell::new(true),
+            fold_timer: RefCell::default(),
         });
         editor.find.connect(&editor);
 
@@ -138,7 +157,60 @@ impl Editor {
             if let Some(e) = weak.upgrade() {
                 e.schedule_change();
                 e.schedule_git();
+                e.schedule_structure();
             }
+        });
+
+        // Multi-cursor typing and auto-closing see keys before the text view.
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(&editor);
+        keys.connect_key_pressed(move |_, key, _, state| {
+            let Some(e) = weak.upgrade() else { return glib::Propagation::Proceed };
+            if multicursor::active(&e.view) {
+                let unit = if e.view.is_insert_spaces_instead_of_tabs() {
+                    " ".repeat(e.view.tab_width() as usize)
+                } else {
+                    "\t".to_string()
+                };
+                if multicursor::handle_key(&e.view, key, state, &unit, e.auto_close_on.get()) {
+                    return glib::Propagation::Stop;
+                }
+                return glib::Propagation::Proceed;
+            }
+            if e.auto_close_on.get() && e.auto_close.key(&e.buffer, key, state, &e.source_language_id().unwrap_or_default()) {
+                e.view.scroll_mark_onscreen(&e.buffer.get_insert());
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        editor.view.add_controller(keys);
+
+        // Alt+click adds a cursor; a plain click goes back to one.
+        let click = gtk::GestureClick::new();
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(&editor);
+        click.connect_pressed(move |g, _, x, y| {
+            let Some(e) = weak.upgrade() else { return };
+            let alt = g.current_event_state().contains(gtk::gdk::ModifierType::ALT_MASK);
+            if alt {
+                let (bx, by) = e.view.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
+                if let Some(it) = e.view.iter_at_location(bx, by) {
+                    multicursor::toggle_at(&e.view, &it);
+                    g.set_state(gtk::EventSequenceState::Claimed);
+                }
+            } else if multicursor::active(&e.view) {
+                multicursor::clear(&e.view);
+            }
+        });
+        editor.view.add_controller(click);
+
+        let weak = Rc::downgrade(&editor);
+        vadj.connect_value_changed(move |_| {
+            if let Some(e) = weak.upgrade()
+                && e.brackets_on.get() {
+                    e.brackets.scrolled(e.view.upcast_ref());
+                }
         });
 
         editor.apply_settings(settings);
@@ -167,12 +239,62 @@ impl Editor {
         self.view.set_highlight_current_line(s.highlight_current_line);
         self.view.set_wrap_mode(if s.word_wrap { gtk::WrapMode::WordChar } else { gtk::WrapMode::None });
         self.map.set_visible(s.minimap);
+        self.view.set_guides(s.indent_guides);
+        self.auto_close_on.set(s.auto_close_brackets);
+        if self.brackets_on.replace(s.bracket_pair_colors) && !s.bracket_pair_colors {
+            self.brackets.clear(&self.buffer);
+        } else if s.bracket_pair_colors {
+            self.brackets.schedule(&self.view);
+        }
+    }
+
+    /// Folding ranges and bracket colors, recomputed after edits settle.
+    fn schedule_structure(self: &Rc<Self>) {
+        if self.brackets_on.get() {
+            self.brackets.schedule(&self.view);
+        }
+        if let Some(id) = self.fold_timer.take() {
+            id.remove();
+        }
+        let weak = Rc::downgrade(self);
+        let id = glib::timeout_add_local_once(std::time::Duration::from_millis(400), move || {
+            let Some(e) = weak.upgrade() else { return };
+            e.fold_timer.take();
+            e.update_fold_ranges();
+        });
+        self.fold_timer.replace(Some(id));
+    }
+
+    /// From the language server when it offers folding ranges, else indentation.
+    pub fn update_fold_ranges(self: &Rc<Self>) {
+        let Some((client, uri)) = self.lsp_link().filter(|(c, _)| c.has_capability("foldingRangeProvider")) else {
+            self.folding.compute_indent_ranges();
+            return;
+        };
+        self.flush_changes();
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let reply = client.request("textDocument/foldingRange", json!({"textDocument": {"uri": uri}})).await;
+            let Some(e) = weak.upgrade() else { return };
+            match reply {
+                Ok(serde_json::Value::Array(list)) => {
+                    let ranges = list
+                        .iter()
+                        .filter_map(|r| Some((r["startLine"].as_i64()? as i32, r["endLine"].as_i64()? as i32)))
+                        .collect();
+                    e.folding.set_ranges(ranges);
+                }
+                _ => e.folding.compute_indent_ranges(),
+            }
+        });
     }
 
     pub fn set_scheme(&self, id: &str) {
         let mgr = sourceview5::StyleSchemeManager::default();
         let scheme = mgr.scheme(id).or_else(|| mgr.scheme("Adwaita"));
         self.buffer.set_style_scheme(scheme.as_ref());
+        let dark = id.to_lowercase().contains("dark") || adw::StyleManager::default().is_dark();
+        self.brackets.set_dark(dark);
     }
 
     pub fn title(&self) -> String {
@@ -1037,7 +1159,7 @@ impl Editor {
 
 /// Aligned scrolling also scrolls sideways to put the caret at the left edge;
 /// undo that when the caret fits in the first screen width.
-fn keep_left(view: &sourceview5::View) {
+fn keep_left(view: &FernView) {
     let view = view.clone();
     glib::idle_add_local_once(move || {
         let buffer = view.buffer();
