@@ -1340,6 +1340,7 @@ impl Workbench {
             "dark" => adw::ColorScheme::ForceDark,
             _ => adw::ColorScheme::Default,
         });
+        crate::settings::apply_app_font(&s.app_font);
         for e in self.editors.borrow().iter() {
             e.apply_settings(&s);
         }

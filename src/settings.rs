@@ -10,6 +10,8 @@ pub struct Settings {
     pub theme: String,
     pub editor_scheme_light: String,
     pub editor_scheme_dark: String,
+    /// Interface font; empty follows the system.
+    pub app_font: String,
 
     // Editor
     pub font: String,
@@ -69,7 +71,8 @@ impl Default for Settings {
             theme: "system".into(),
             editor_scheme_light: "Adwaita".into(),
             editor_scheme_dark: "Adwaita-dark".into(),
-            font: "Monospace 11".into(),
+            app_font: "Noto Sans 10".into(),
+            font: CODE_FONT.into(),
             tab_width: 4,
             insert_spaces: true,
             word_wrap: false,
@@ -93,7 +96,7 @@ impl Default for Settings {
             insert_final_newline: false,
             exclude: vec![".git".into(), ".svn".into(), ".hg".into(), ".DS_Store".into()],
             restore_session: true,
-            terminal_font: "Monospace 11".into(),
+            terminal_font: CODE_FONT.into(),
             terminal_shell: String::new(),
             terminal_scrollback: 10_000,
             lsp: lsp
@@ -124,6 +127,12 @@ impl Settings {
                 // Keep default servers for languages the file does not mention.
                 for (k, v) in Settings::default().lsp {
                     s.lsp.entry(k).or_insert(v);
+                }
+                // The old default font follows the new one.
+                for f in [&mut s.font, &mut s.terminal_font] {
+                    if f == "Monospace 11" {
+                        *f = CODE_FONT.into();
+                    }
                 }
                 (s, None)
             }
@@ -162,5 +171,31 @@ mod tests {
         let s: Settings = toml::from_str("tab_width = 2").unwrap();
         assert_eq!(s.tab_width, 2);
         assert!(s.minimap);
+    }
+}
+
+/// Default font for code and the terminal.
+const CODE_FONT: &str = "DejaVu Sans Mono 11";
+
+thread_local! {
+    static SYSTEM_FONT: String = gtk::Settings::default()
+        .and_then(|s| s.gtk_font_name())
+        .map(|f| f.to_string())
+        .unwrap_or_else(|| "Sans 11".into());
+}
+
+/// The interface font the desktop set, read before Fern changes it.
+pub fn system_font() -> String {
+    SYSTEM_FONT.with(|f| f.clone())
+}
+
+/// Sets the interface font; empty goes back to the system's.
+pub fn apply_app_font(font: &str) {
+    let system = system_font();
+    if let Some(gs) = gtk::Settings::default() {
+        let want = if font.is_empty() { system } else { font.to_string() };
+        if gs.gtk_font_name().as_deref() != Some(want.as_str()) {
+            gs.set_gtk_font_name(Some(&want));
+        }
     }
 }

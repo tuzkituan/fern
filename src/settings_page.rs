@@ -132,6 +132,31 @@ impl SettingsPage {
             row.add_suffix(&button);
             add(g, row.upcast_ref(), title, subtitle);
         };
+        // The interface font, with its size; reset goes back to the system's.
+        let app_font = |g: &adw::PreferencesGroup, value: &str| {
+            let (title, subtitle) = ("App Font", "Font of menus, sidebars and tabs");
+            let button = gtk::FontDialogButton::new(Some(gtk::FontDialog::builder().title(title).build()));
+            let shown = if value.is_empty() { crate::settings::system_font() } else { value.to_string() };
+            button.set_font_desc(&pango::FontDescription::from_string(&shown));
+            button.set_valign(gtk::Align::Center);
+            let c = change.clone();
+            button.connect_font_desc_notify(move |b| {
+                if let Some(d) = b.font_desc() {
+                    let v = d.to_string();
+                    // Picking the system font itself keeps following it.
+                    let v = if v == crate::settings::system_font() { String::new() } else { v };
+                    c(Box::new(move |s| s.app_font = v));
+                }
+            });
+            let reset = gtk::Button::builder().icon_name("edit-undo-symbolic").tooltip_text("Use the System Font").valign(gtk::Align::Center).build();
+            reset.add_css_class("flat");
+            let b = button.clone();
+            reset.connect_clicked(move |_| b.set_font_desc(&pango::FontDescription::from_string(&crate::settings::system_font())));
+            let row = adw::ActionRow::builder().title(title).subtitle(subtitle).build();
+            row.add_suffix(&button);
+            row.add_suffix(&reset);
+            add(g, row.upcast_ref(), title, subtitle);
+        };
         let entry = |g: &adw::PreferencesGroup, title: &str, subtitle: &str, value: &str, set: fn(&mut Settings, String)| {
             let row = adw::EntryRow::builder().title(format!("{title}{}", if subtitle.is_empty() { String::new() } else { format!(" ({subtitle})") })).text(value).show_apply_button(true).build();
             let c = change.clone();
@@ -144,6 +169,7 @@ impl SettingsPage {
 
         let g = group("Appearance", None);
         combo(&g, "Theme", "Light or dark interface", &THEMES, &s.theme, |s, v| s.theme = v);
+        app_font(&g, &s.app_font);
         scheme(&g, "Light Editor Theme", "Syntax colors in light mode", &s.editor_scheme_light, |s, v| s.editor_scheme_light = v);
         scheme(&g, "Dark Editor Theme", "Syntax colors in dark mode", &s.editor_scheme_dark, |s, v| s.editor_scheme_dark = v);
 
