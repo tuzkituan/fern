@@ -441,7 +441,7 @@ impl Workbench {
             ("search", "edit-find-symbolic", "Search (Ctrl+Shift+F)"),
             ("scm", "fern-git-symbolic", "Source Control (Ctrl+Shift+G)"),
             ("debug", "fern-debug-symbolic", "Run and Debug (Ctrl+Shift+D)"),
-            ("extensions", "application-x-addon-symbolic", "Extensions (Ctrl+Shift+X)"),
+            ("extensions", "fern-extensions-symbolic", "Extensions (Ctrl+Shift+X)"),
         ] {
             let b = flat_button(icon, tip);
             if name == "scm" {
