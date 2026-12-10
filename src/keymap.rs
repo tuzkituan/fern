@@ -80,6 +80,13 @@ pub const BINDINGS: &[Binding] = &[
     b("ctrl+g", "goto-line", NotTerminal),
     b("ctrl+shift+o", "goto-symbol", NotTerminal),
     b("f12", "goto-definition", NotTerminal),
+    b("alt+f12", "peek-definition", Editor),
+    b("ctrl+shift+f10", "peek-definition", Editor),
+    b("shift+f12", "find-references", Editor),
+    b("shift+alt+f12", "find-references", Editor),
+    b("ctrl+t", "workspace-symbols", NotTerminal),
+    b("ctrl+.", "quick-fix", Editor),
+    b("ctrl+shift+space", "signature-help", Editor),
     b("f8", "next-problem", NotTerminal),
     b("shift+f8", "prev-problem", NotTerminal),
     // Find

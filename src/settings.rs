@@ -27,6 +27,8 @@ pub struct Settings {
     pub auto_close_brackets: bool,
     pub bracket_pair_colors: bool,
     pub indent_guides: bool,
+    pub sticky_scroll: bool,
+    pub inlay_hints: bool,
 
     // Files
     /// "off", "after_delay" or "focus_change".
@@ -77,6 +79,8 @@ impl Default for Settings {
             auto_close_brackets: true,
             bracket_pair_colors: true,
             indent_guides: true,
+            sticky_scroll: true,
+            inlay_hints: true,
             auto_save: "off".into(),
             auto_save_delay_ms: 1000,
             format_on_save: false,

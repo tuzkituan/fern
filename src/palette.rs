@@ -320,3 +320,115 @@ pub fn pick(
         e.grab_focus();
     });
 }
+
+/// A picker whose results come from `search` as the query changes (for
+/// workspace symbols). `search` gets the query and a callback to deliver
+/// rows, which returns false for a reply to an older query. `on_pick` gets the index in
+/// the last delivered rows.
+pub fn pick_dynamic(
+    window: &adw::ApplicationWindow,
+    placeholder: &str,
+    search: impl Fn(String, Rc<dyn Fn(Vec<(String, String)>) -> bool>) + 'static,
+    on_pick: impl Fn(usize) + 'static,
+) {
+    let dialog = adw::Dialog::builder().content_width(620).content_height(420).build();
+    let entry = gtk::SearchEntry::builder().placeholder_text(placeholder).hexpand(true).build();
+    let list = gtk::ListBox::new();
+    list.add_css_class("navigation-sidebar");
+    let scrolled = gtk::ScrolledWindow::builder()
+        .child(&list)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .build();
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    content.set_margin_top(12);
+    content.set_margin_bottom(12);
+    content.set_margin_start(12);
+    content.set_margin_end(12);
+    content.append(&entry);
+    content.append(&scrolled);
+    dialog.set_child(Some(&content));
+
+    let generation = Rc::new(std::cell::Cell::new(0u32));
+    let search = Rc::new(search);
+    let timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
+    let run = {
+        let list = list.clone();
+        let generation = generation.clone();
+        move |q: String| {
+            let g = generation.get() + 1;
+            generation.set(g);
+            let list = list.clone();
+            let gen2 = generation.clone();
+            search(
+                q,
+                Rc::new(move |rows: Vec<(String, String)>| {
+                    if gen2.get() != g {
+                        return false;
+                    }
+                    list.remove_all();
+                    for (t, s) in rows.iter().take(500) {
+                        list.append(&row(t, s, None));
+                    }
+                    list.select_row(list.row_at_index(0).as_ref());
+                    true
+                }),
+            );
+        }
+    };
+    let run = Rc::new(run);
+    let r = run.clone();
+    entry.connect_search_changed(move |e| {
+        if let Some(id) = timer.take() {
+            id.remove();
+        }
+        let q = e.text().to_string();
+        let r = r.clone();
+        let t = timer.clone();
+        let id = glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
+            t.take();
+            r(q);
+        });
+        timer.replace(Some(id));
+    });
+    let d = dialog.clone();
+    entry.connect_stop_search(move |_| {
+        d.close();
+    });
+    let on_pick = Rc::new(on_pick);
+    let choose = {
+        let dialog = dialog.clone();
+        move |row: i32| {
+            dialog.close();
+            on_pick(row.max(0) as usize);
+        }
+    };
+    let c = choose.clone();
+    let l = list.clone();
+    entry.connect_activate(move |_| {
+        if let Some(r) = l.selected_row() {
+            c(r.index());
+        }
+    });
+    list.connect_row_activated(move |_, r| choose(r.index()));
+    let keys = gtk::EventControllerKey::new();
+    let l = list.clone();
+    keys.connect_key_pressed(move |_, key, _, _| {
+        let delta = match key {
+            gtk::gdk::Key::Down => 1,
+            gtk::gdk::Key::Up => -1,
+            _ => return glib::Propagation::Proceed,
+        };
+        let cur = l.selected_row().map_or(0, |r| r.index());
+        if let Some(row) = l.row_at_index((cur + delta).max(0)) {
+            l.select_row(Some(&row));
+        }
+        glib::Propagation::Stop
+    });
+    entry.add_controller(keys);
+    dialog.present(Some(window));
+    let e = entry.clone();
+    glib::timeout_add_local_once(std::time::Duration::from_millis(60), move || {
+        e.grab_focus();
+    });
+}

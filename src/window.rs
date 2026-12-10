@@ -64,6 +64,11 @@ pub const COMMANDS: &[Command] = &[
     Command { title: "Select All Occurrences of Find Match", action: "select-all-matches" },
     Command { title: "Cursor Undo", action: "cursor-undo" },
     Command { title: "Add Cursors to Line Ends", action: "cursors-line-ends" },
+    Command { title: "Peek Definition", action: "peek-definition" },
+    Command { title: "Find All References", action: "find-references" },
+    Command { title: "Go to Symbol in Workspace", action: "workspace-symbols" },
+    Command { title: "Quick Fix", action: "quick-fix" },
+    Command { title: "Trigger Parameter Hints", action: "signature-help" },
     Command { title: "Fold", action: "fold" },
     Command { title: "Unfold", action: "unfold" },
     Command { title: "Fold All", action: "fold-all" },
@@ -123,6 +128,15 @@ const CSS: &str = "
 .fern-diff-left { border-right: 1px solid var(--fern-line); }
 .fern-settings { background-color: var(--fern-bg); }
 .fern-badge { background-color: var(--accent-bg-color); color: var(--accent-fg-color); border-radius: 99px; font-size: 0.7em; font-weight: bold; min-width: 14px; padding: 0 3px; margin: 4px 6px; }
+.fern-crumbs { min-height: 22px; padding: 0 8px; border-bottom: 1px solid var(--fern-line); }
+.fern-crumb { min-height: 20px; padding: 0 4px; font-size: 0.85em; font-weight: normal; border-radius: 4px; }
+.fern-crumb-sep { opacity: 0.5; font-size: 0.85em; }
+.fern-sticky { background-color: var(--fern-bg); box-shadow: 0 3px 4px -2px rgba(0,0,0,0.3); }
+.fern-peek-panel { background-color: var(--fern-bg); border: 1px solid alpha(var(--accent-bg-color), 0.6); border-width: 2px 0; box-shadow: 0 4px 10px rgba(0,0,0,0.25); }
+.fern-peek-header { padding: 2px 8px; background-color: alpha(var(--accent-bg-color), 0.12); }
+.fern-bulb { min-height: 20px; min-width: 20px; padding: 0; font-size: 0.8em; }
+popover.fern-peek.error > contents { border-top: 2px solid #e01b24; }
+popover.fern-peek.warning > contents { border-top: 2px solid #e5a50a; }
 .fern-count { background-color: alpha(currentColor, 0.15); border-radius: 99px; font-size: 0.8em; min-width: 18px; padding: 0 4px; }
 .fern-row-button { min-width: 24px; min-height: 24px; padding: 0; }
 .fern-git-letter { font-weight: bold; font-size: 0.85em; min-width: 14px; margin-right: 6px; }
@@ -180,6 +194,7 @@ pub struct Workbench {
     panel: gtk::Box,
     panel_stack: gtk::Stack,
     panel_buttons: Vec<(String, gtk::ToggleButton)>,
+    references: gtk::Box,
     v_paned: gtk::Paned,
     h_paned: gtk::Paned,
     terminals: Rc<Terminals>,
@@ -401,11 +416,17 @@ impl Workbench {
         let panel_stack = gtk::Stack::new();
         panel_stack.add_named(&terminals.widget, Some("terminal"));
         panel_stack.add_named(&problems_stack, Some("problems"));
+        let references = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let no_refs = adw::StatusPage::builder().icon_name("edit-find-symbolic").title("No References").description("Shift+F12 on a symbol lists its references here").build();
+        no_refs.add_css_class("compact");
+        no_refs.set_vexpand(true);
+        references.append(&no_refs);
+        panel_stack.add_named(&references, Some("references"));
         let panel_header = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         panel_header.add_css_class("fern-panel-header");
         let mut panel_buttons = Vec::new();
         let mut group: Option<gtk::ToggleButton> = None;
-        for (name, label) in [("terminal", "Terminal"), ("problems", "Problems")] {
+        for (name, label) in [("terminal", "Terminal"), ("problems", "Problems"), ("references", "References")] {
             let b = gtk::ToggleButton::builder().label(label).build();
             b.add_css_class("flat");
             b.set_group(group.as_ref());
@@ -507,6 +528,7 @@ impl Workbench {
             panel,
             panel_stack,
             panel_buttons,
+            references,
             v_paned,
             h_paned,
             terminals,
@@ -710,7 +732,8 @@ impl Workbench {
             "rename", "complete", "find", "replace", "find-next", "find-prev", "goto-symbol", "goto-definition",
             "next-problem", "prev-problem", "save", "save-as", "add-cursor-above", "add-cursor-below",
             "select-all-matches", "cursor-undo", "cursors-line-ends", "paste", "fold", "unfold", "fold-all",
-            "unfold-all", "fold-recursive", "unfold-recursive",
+            "unfold-all", "fold-recursive", "unfold-recursive", "quick-fix", "signature-help", "find-references",
+            "peek-definition",
         ];
         if editor_cmds.contains(&name) && editor.is_none() {
             return false;
@@ -756,6 +779,8 @@ impl Workbench {
                     });
                     true
                 }
+                "quick-fix" => { crate::intel::quick_fix(e); true }
+                "signature-help" => { crate::intel::signature_help(e); true }
                 "fold" => { e.folding.fold_at_caret(); true }
                 "unfold" => { e.folding.unfold_at_caret(); true }
                 "fold-all" => { e.folding.fold_all(); true }
@@ -820,6 +845,9 @@ impl Workbench {
             "quick-open" => self.palette(""),
             "command-palette" => self.palette(">"),
             "goto-definition" => self.goto_definition(),
+            "peek-definition" => self.peek_definition(),
+            "find-references" => self.find_references(),
+            "workspace-symbols" => self.workspace_symbols(),
             "goto-symbol" => self.goto_symbol(),
             "next-problem" => self.step_problem(true),
             "prev-problem" => self.step_problem(false),
@@ -1048,6 +1076,11 @@ impl Workbench {
             }
         }));
         let w = Rc::downgrade(self);
+        let w2 = Rc::downgrade(self);
+        // Edits a server sends itself (from code action commands).
+        *self.lsp.on_apply_edit.borrow_mut() = Some(Box::new(move |edit, utf8| {
+            w2.upgrade().is_some_and(|wb| wb.apply_workspace_edit(edit, utf8) > 0)
+        }));
         *self.lsp.on_status.borrow_mut() = Some(Box::new(move |text| {
             if let Some(wb) = w.upgrade() {
                 wb.status.lsp.set_text(&text);
@@ -1313,6 +1346,20 @@ impl Workbench {
 
     fn add_editor(self: &Rc<Self>, editor: Rc<Editor>) {
         editor.set_scheme(&self.scheme_id());
+        editor.intel.root_dir.replace(self.workspace.borrow().clone());
+        let w = Rc::downgrade(self);
+        editor.intel.on_open.replace(Some(Rc::new(move |p: &Path| {
+            if let Some(wb) = w.upgrade() {
+                wb.open_file(p);
+            }
+        })));
+        let w = Rc::downgrade(self);
+        let ew = Rc::downgrade(&editor);
+        editor.intel.on_code_action.replace(Some(Rc::new(move |a: Value| {
+            if let (Some(wb), Some(e)) = (w.upgrade(), ew.upgrade()) {
+                wb.run_code_action(&e, a);
+            }
+        })));
         // Register first: appending the first tab selects it, which refreshes the status bar.
         self.editors.borrow_mut().push(editor.clone());
         let page = self.tabs.append(&editor.root);
@@ -1593,6 +1640,10 @@ impl Workbench {
     pub fn open_folder(self: &Rc<Self>, path: &Path) {
         let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         self.workspace.replace(Some(path.clone()));
+        for e in self.editors.borrow().iter() {
+            e.intel.root_dir.replace(Some(path.clone()));
+            crate::intel::update_crumbs(e);
+        }
         self.explorer.set_root(&path);
         self.search.set_root(&path);
         self.scm.set_workspace(&path);
@@ -1800,6 +1851,186 @@ impl Workbench {
             let Some(target) = wb.open_file(&path) else { return };
             let iter = lsp::pos_to_iter(target.buffer.upcast_ref(), range[0], range[1], client.utf8.get());
             target.goto(iter.line(), iter.line_offset());
+        });
+    }
+
+    /// Runs a code action: its edit, then its command.
+    fn run_code_action(self: &Rc<Self>, e: &Rc<Editor>, a: Value) {
+        let Some((client, _)) = e.lsp_link() else { return };
+        if a.get("edit").is_some() {
+            self.apply_workspace_edit(&a["edit"], client.utf8.get());
+        }
+        // A bare Command, or a CodeAction that carries one.
+        let cmd = if a["command"].is_string() { a.clone() } else { a["command"].clone() };
+        if let Some(name) = cmd["command"].as_str() {
+            let params = json!({"command": name, "arguments": cmd.get("arguments").cloned().unwrap_or(json!([]))});
+            let w = Rc::downgrade(self);
+            glib::spawn_future_local(async move {
+                if let Err(err) = client.request("workspace/executeCommand", params).await
+                    && let Some(wb) = w.upgrade() {
+                        wb.toast(&err);
+                    }
+            });
+        }
+    }
+
+    /// Text of a file: the open editor's buffer if any, else the disk copy.
+    fn text_of(&self, path: &Path) -> Option<String> {
+        let open = self.editors.borrow().iter().find(|e| e.path.borrow().as_deref() == Some(path)).cloned();
+        match open {
+            Some(e) => {
+                let (s, end) = e.buffer.bounds();
+                Some(e.buffer.text(&s, &end, true).to_string())
+            }
+            None => std::fs::read_to_string(path).ok(),
+        }
+    }
+
+    fn peek_definition(self: &Rc<Self>) {
+        let Some(editor) = self.active_editor() else { return };
+        let Some((client, uri)) = editor.lsp_link() else {
+            self.toast("No language server for this file");
+            return;
+        };
+        editor.flush_changes();
+        let iter = editor.buffer.iter_at_mark(&editor.buffer.get_insert());
+        let pos = lsp::iter_to_pos(&iter, client.utf8.get());
+        let w = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let reply = client
+                .request("textDocument/definition", json!({"textDocument": {"uri": uri}, "position": pos}))
+                .await;
+            let Some(wb) = w.upgrade() else { return };
+            let Some((uri, range)) = reply.ok().as_ref().and_then(providers::first_location) else {
+                wb.toast("No definition found");
+                return;
+            };
+            let Some(path) = lsp::path_for(&uri) else { return };
+            let Some(text) = wb.text_of(&path) else { return };
+            let w = Rc::downgrade(&wb);
+            let p = path.clone();
+            let open: Rc<dyn Fn()> = Rc::new(move || {
+                let Some(wb) = w.upgrade() else { return };
+                if let Some(t) = wb.open_file(&p) {
+                    let it = lsp::pos_to_iter(t.buffer.upcast_ref(), range[0], range[1], client.utf8.get());
+                    t.goto(it.line(), it.line_offset());
+                }
+            });
+            crate::intel::peek(&editor, &path, &text, range[0] as i32, range[1] as i32, open);
+        });
+    }
+
+    fn find_references(self: &Rc<Self>) {
+        let Some(editor) = self.active_editor() else { return };
+        let Some((client, uri)) = editor.lsp_link().filter(|(c, _)| c.has_capability("referencesProvider")) else {
+            self.toast("References are not available for this file");
+            return;
+        };
+        editor.flush_changes();
+        let iter = editor.buffer.iter_at_mark(&editor.buffer.get_insert());
+        let utf8 = client.utf8.get();
+        let pos = lsp::iter_to_pos(&iter, utf8);
+        let w = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let params = json!({"textDocument": {"uri": uri}, "position": pos, "context": {"includeDeclaration": true}});
+            let reply = client.request("textDocument/references", params).await;
+            let Some(wb) = w.upgrade() else { return };
+            let locs: Vec<(PathBuf, [u32; 4])> = match reply {
+                Ok(Value::Array(list)) => list
+                    .iter()
+                    .filter_map(|l| Some((lsp::path_for(l["uri"].as_str()?)?, lsp::parse_range(&l["range"]))))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            if locs.is_empty() {
+                wb.toast("No references found");
+                return;
+            }
+            let files = {
+                let mut f: Vec<&PathBuf> = locs.iter().map(|(p, _)| p).collect();
+                f.sort();
+                f.dedup();
+                f.len()
+            };
+            let root = wb.workspace.borrow().clone();
+            let w2 = Rc::downgrade(&wb);
+            let open: Rc<dyn Fn(&Path, u32, u32)> = Rc::new(move |p, l, c| {
+                let Some(wb) = w2.upgrade() else { return };
+                if let Some(t) = wb.open_file(p) {
+                    let it = lsp::pos_to_iter(t.buffer.upcast_ref(), l, c, utf8);
+                    t.goto(it.line(), it.line_offset());
+                }
+            });
+            let wb2 = wb.clone();
+            let list = crate::intel::references_view(root.as_deref(), &locs, move |p| wb2.text_of(p), open);
+            while let Some(c) = wb.references.first_child() {
+                wb.references.remove(&c);
+            }
+            let summary = gtk::Label::builder()
+                .label(format!("{} results in {} files", locs.len(), files))
+                .xalign(0.0)
+                .margin_start(12)
+                .margin_top(4)
+                .margin_bottom(4)
+                .build();
+            summary.add_css_class("dim-label");
+            wb.references.append(&summary);
+            wb.references.append(&list);
+            wb.show_panel_page("references");
+        });
+    }
+
+    fn workspace_symbols(self: &Rc<Self>) {
+        let client = self
+            .editors
+            .borrow()
+            .iter()
+            .filter_map(|e| e.lsp_link())
+            .map(|(c, _)| c)
+            .find(|c| c.has_capability("workspaceSymbolProvider"));
+        let Some(client) = client else {
+            self.toast("Open a file with a language server to search its symbols");
+            return;
+        };
+        let found: Rc<RefCell<Vec<(PathBuf, [u32; 4])>>> = Rc::default();
+        let f = found.clone();
+        let root = self.workspace.borrow().clone();
+        let c = client.clone();
+        let search = move |q: String, deliver: Rc<dyn Fn(Vec<(String, String)>) -> bool>| {
+            if q.trim().is_empty() {
+                f.borrow_mut().clear();
+                deliver(Vec::new());
+                return;
+            }
+            let (c, f, root) = (c.clone(), f.clone(), root.clone());
+            glib::spawn_future_local(async move {
+                let Ok(Value::Array(list)) = c.request("workspace/symbol", json!({"query": q})).await else { return };
+                let mut rows = Vec::new();
+                let mut locs = Vec::new();
+                for s in list.iter().take(300) {
+                    let Some(path) = s["location"]["uri"].as_str().and_then(lsp::path_for) else { continue };
+                    let kind = crate::intel::SYMBOL_KINDS.get(s["kind"].as_u64().unwrap_or(0) as usize).unwrap_or(&"");
+                    let rel = root.as_ref().and_then(|r| path.strip_prefix(r).ok()).unwrap_or(&path).display().to_string();
+                    let container = s["containerName"].as_str().unwrap_or("");
+                    let sub = [kind.to_string(), container.to_string(), rel].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("  ·  ");
+                    rows.push((s["name"].as_str().unwrap_or("").to_string(), sub));
+                    locs.push((path, lsp::parse_range(&s["location"]["range"])));
+                }
+                // Kept only with the rows shown, so a pick indexes the right one.
+                if deliver(rows) {
+                    f.replace(locs);
+                }
+            });
+        };
+        let w = Rc::downgrade(self);
+        let utf8 = client.utf8.get();
+        palette::pick_dynamic(&self.window, "Go to symbol in workspace", search, move |i| {
+            let Some(wb) = w.upgrade() else { return };
+            let Some((p, r)) = found.borrow().get(i).cloned() else { return };
+            if let Some(t) = wb.open_file(&p) {
+                let it = lsp::pos_to_iter(t.buffer.upcast_ref(), r[0], r[1], utf8);
+                t.goto(it.line(), it.line_offset());
+            }
         });
     }
 
@@ -2216,7 +2447,8 @@ impl Workbench {
         if let Some(d) = pick {
             let it = lsp::pos_to_iter(e.buffer.upcast_ref(), d.range[0], d.range[1], d.utf8);
             e.goto(it.line(), it.line_offset());
-            self.toast(d.message.lines().next().unwrap_or(""));
+            let index = diags.iter().position(|x| std::ptr::eq(x, d)).unwrap_or(0);
+            crate::intel::show_problem(&e, d, index, diags.len());
         }
     }
 
@@ -2372,17 +2604,12 @@ fn list_files(root: &Path, exclude: &[String]) -> Vec<String> {
     out
 }
 
-const SYMBOL_KINDS: [&str; 27] = [
-    "", "file", "module", "namespace", "package", "class", "method", "property", "field", "constructor", "enum",
-    "interface", "function", "variable", "constant", "string", "number", "boolean", "array", "object", "key",
-    "null", "enum member", "struct", "event", "operator", "type parameter",
-];
 
 /// DocumentSymbol trees or SymbolInformation lists into (name, kind, container, range).
 fn flatten_symbols(list: &[Value], container: &str, out: &mut Vec<(String, String, String, [u32; 4])>) {
     for s in list {
         let name = s["name"].as_str().unwrap_or("").to_string();
-        let kind = SYMBOL_KINDS.get(s["kind"].as_u64().unwrap_or(0) as usize).unwrap_or(&"").to_string();
+        let kind = crate::intel::SYMBOL_KINDS.get(s["kind"].as_u64().unwrap_or(0) as usize).unwrap_or(&"").to_string();
         let range = if s.get("selectionRange").is_some() {
             lsp::parse_range(&s["selectionRange"])
         } else {

@@ -159,6 +159,8 @@ impl SettingsPage {
         switch(&g, "Auto Close Brackets", "Type the closing bracket or quote for you", s.auto_close_brackets, |s, v| s.auto_close_brackets = v);
         switch(&g, "Bracket Pair Colors", "Color nested brackets by depth", s.bracket_pair_colors, |s, v| s.bracket_pair_colors = v);
         switch(&g, "Indent Guides", "Vertical lines at each indentation level", s.indent_guides, |s, v| s.indent_guides = v);
+        switch(&g, "Sticky Scroll", "Keep the enclosing scopes visible at the top", s.sticky_scroll, |s, v| s.sticky_scroll = v);
+        switch(&g, "Inlay Hints", "Show types and parameter names from the language server", s.inlay_hints, |s, v| s.inlay_hints = v);
         combo(&g, "Render Whitespace", "Draw spaces and tabs", &WHITESPACE, &s.render_whitespace, |s, v| s.render_whitespace = v);
         spin(&g, "Ruler", "Vertical line at this column, 0 hides it", s.ruler, (0.0, 200.0, 1.0), |s, v| s.ruler = v);
 

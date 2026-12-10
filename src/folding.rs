@@ -111,6 +111,10 @@ impl Folding {
         f
     }
 
+    pub fn ranges(&self) -> Vec<(i32, i32)> {
+        self.ranges.borrow().clone()
+    }
+
     pub fn set_ranges(&self, mut ranges: Vec<(i32, i32)>) {
         ranges.retain(|(a, b)| b > a);
         ranges.sort();

@@ -7,6 +7,7 @@ mod editor;
 mod explorer;
 mod folding;
 mod git;
+mod intel;
 mod keymap;
 mod lsp;
 mod multicursor;

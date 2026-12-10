@@ -49,6 +49,7 @@ pub struct Editor {
     brackets: Rc<BracketColors>,
     brackets_on: Cell<bool>,
     fold_timer: RefCell<Option<glib::SourceId>>,
+    pub intel: crate::intel::State,
 }
 
 impl Editor {
@@ -73,8 +74,14 @@ impl Editor {
         map.set_view(&view);
         map.add_css_class("fern-minimap");
 
+        let intel = crate::intel::State::new(&view);
+        // Sticky scroll and the lightbulb float over the text, not the minimap.
+        let text_overlay = gtk::Overlay::builder().child(&scrolled).hexpand(true).build();
+        text_overlay.add_overlay(&intel.sticky);
+        text_overlay.add_overlay(&intel.bulb);
+        intel.text_overlay.replace(Some(text_overlay.clone()));
         let hbox = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        hbox.append(&scrolled);
+        hbox.append(&text_overlay);
         hbox.append(&map);
 
         let find = FindBar::new(&buffer);
@@ -82,6 +89,7 @@ impl Editor {
         let overlay = gtk::Overlay::builder().child(&hbox).vexpand(true).build();
         overlay.add_overlay(&find.revealer);
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        root.append(&intel.crumbs);
         root.append(&overlay);
 
         for (name, underline, color) in [
@@ -123,6 +131,7 @@ impl Editor {
             brackets,
             brackets_on: Cell::new(true),
             fold_timer: RefCell::default(),
+            intel,
         });
         editor.find.connect(&editor);
 
@@ -143,6 +152,7 @@ impl Editor {
         editor.buffer.connect_insert_text(move |_, iter, text| {
             if let Some(e) = weak.upgrade() {
                 e.record_edit(iter, iter, text);
+                crate::intel::typed(&e, text);
             }
         });
         let weak = Rc::downgrade(&editor);
@@ -167,6 +177,9 @@ impl Editor {
         let weak = Rc::downgrade(&editor);
         keys.connect_key_pressed(move |_, key, _, state| {
             let Some(e) = weak.upgrade() else { return glib::Propagation::Proceed };
+            if key == gtk::gdk::Key::Escape && crate::intel::close_popups(&e) {
+                return glib::Propagation::Stop;
+            }
             if multicursor::active(&e.view) {
                 let unit = if e.view.is_insert_spaces_instead_of_tabs() {
                     " ".repeat(e.view.tab_width() as usize)
@@ -205,6 +218,7 @@ impl Editor {
         });
         editor.view.add_controller(click);
 
+        crate::intel::install(&editor, &vadj);
         let weak = Rc::downgrade(&editor);
         vadj.connect_value_changed(move |_| {
             if let Some(e) = weak.upgrade()
@@ -241,6 +255,11 @@ impl Editor {
         self.map.set_visible(s.minimap);
         self.view.set_guides(s.indent_guides);
         self.auto_close_on.set(s.auto_close_brackets);
+        self.intel.sticky_on.set(s.sticky_scroll);
+        self.intel.inlays_on.set(s.inlay_hints);
+        if !s.inlay_hints {
+            crate::intel::clear_inlays(self);
+        }
         if self.brackets_on.replace(s.bracket_pair_colors) && !s.bracket_pair_colors {
             self.brackets.clear(&self.buffer);
         } else if s.bracket_pair_colors {
@@ -261,6 +280,8 @@ impl Editor {
             let Some(e) = weak.upgrade() else { return };
             e.fold_timer.take();
             e.update_fold_ranges();
+            crate::intel::update_symbols(&e);
+            crate::intel::schedule_inlays(&e);
         });
         self.fold_timer.replace(Some(id));
     }
@@ -269,6 +290,7 @@ impl Editor {
     pub fn update_fold_ranges(self: &Rc<Self>) {
         let Some((client, uri)) = self.lsp_link().filter(|(c, _)| c.has_capability("foldingRangeProvider")) else {
             self.folding.compute_indent_ranges();
+            crate::intel::update_sticky(self);
             return;
         };
         self.flush_changes();
@@ -286,6 +308,7 @@ impl Editor {
                 }
                 _ => e.folding.compute_indent_ranges(),
             }
+            crate::intel::update_sticky(&e);
         });
     }
 

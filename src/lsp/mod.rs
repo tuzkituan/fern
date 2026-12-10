@@ -18,6 +18,8 @@ pub struct Diag {
     pub severity: u8,
     pub message: String,
     pub utf8: bool,
+    /// The diagnostic as the server sent it, for code action requests.
+    pub raw: Value,
 }
 
 /// Maps a GtkSourceView language id to an LSP language id.
@@ -80,6 +82,7 @@ pub struct Lsp {
     pub diagnostics: RefCell<BTreeMap<String, Vec<Diag>>>,
     pub on_diagnostics: RefCell<Option<Box<dyn Fn(&str)>>>,
     pub on_status: RefCell<Option<Box<dyn Fn(String)>>>,
+    pub on_apply_edit: RefCell<Option<Box<dyn Fn(&Value, bool) -> bool>>>,
     progress: RefCell<BTreeMap<String, String>>,
 }
 
@@ -90,6 +93,7 @@ impl Lsp {
             diagnostics: RefCell::default(),
             on_diagnostics: RefCell::default(),
             on_status: RefCell::default(),
+            on_apply_edit: RefCell::default(),
             progress: RefCell::default(),
         })
     }
@@ -105,7 +109,13 @@ impl Lsp {
         }
         let weak: Weak<Lsp> = Rc::downgrade(self);
         let weak2 = weak.clone();
+        let weak3 = weak.clone();
         let handlers = Handlers {
+            apply_edit: Box::new(move |edit, utf8| {
+                let Some(lsp) = weak3.upgrade() else { return false };
+                let cb = lsp.on_apply_edit.borrow();
+                cb.as_ref().is_some_and(|f| f(edit, utf8))
+            }),
             diagnostics: Box::new(move |uri, list, utf8| {
                 if let Some(lsp) = weak.upgrade() {
                     lsp.set_diagnostics(uri, list, utf8);
@@ -155,6 +165,7 @@ impl Lsp {
                         severity: d["severity"].as_u64().unwrap_or(1) as u8,
                         message: d["message"].as_str().unwrap_or("").to_string(),
                         utf8,
+                        raw: d.clone(),
                     })
                     .collect()
             })

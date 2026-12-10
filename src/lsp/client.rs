@@ -16,6 +16,8 @@ pub type Reply = Result<Value, String>;
 
 pub struct Handlers {
     pub diagnostics: Box<dyn Fn(&str, &Value, bool)>,
+    /// `workspace/applyEdit` from the server; returns whether it applied.
+    pub apply_edit: Box<dyn Fn(&Value, bool) -> bool>,
     pub status: Box<dyn Fn(&str, Option<String>)>,
 }
 
@@ -103,11 +105,18 @@ impl Client {
                 "capabilities": {
                     "general": {"positionEncodings": ["utf-8", "utf-16"]},
                     "window": {"workDoneProgress": true},
+                    "workspace": {"applyEdit": true, "workspaceEdit": {"documentChanges": true}, "symbol": {}},
                     "textDocument": {
                         "synchronization": {"didSave": true},
                         "completion": {"completionItem": {"snippetSupport": false}},
                         "hover": {"contentFormat": ["plaintext", "markdown"]},
                         "definition": {"linkSupport": true},
+                        "references": {},
+                        "documentSymbol": {"hierarchicalDocumentSymbolSupport": true},
+                        "foldingRange": {"lineFoldingOnly": true},
+                        "signatureHelp": {"signatureInformation": {"parameterInformation": {"labelOffsetSupport": true}, "activeParameterSupport": true}},
+                        "inlayHint": {},
+                        "codeAction": {"codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports"]}}, "isPreferredSupport": true},
                         "publishDiagnostics": {"relatedInformation": false}
                     }
                 }
@@ -189,6 +198,8 @@ impl Client {
                 let result = if method == "workspace/configuration" {
                     let n = msg["params"]["items"].as_array().map_or(0, Vec::len);
                     Value::Array(vec![Value::Null; n])
+                } else if method == "workspace/applyEdit" {
+                    json!({"applied": (handlers.apply_edit)(&msg["params"]["edit"], self.utf8.get())})
                 } else {
                     Value::Null
                 };
