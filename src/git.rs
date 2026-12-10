@@ -715,6 +715,8 @@ impl ScmPanel {
         // Row actions show on hover, over the end of the line, as in VS Code.
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         actions.set_visible(false);
+        actions.add_css_class("fern-row-actions");
+        actions.set_halign(gtk::Align::End);
 
         let root = self.status.borrow().as_ref().map(|s| s.root.clone()).or_else(|| self.workspace.borrow().clone()).unwrap_or_default();
         let abs = root.join(&c.path);
@@ -749,7 +751,6 @@ impl ScmPanel {
             });
             actions.append(&b);
         }
-        hbox.append(&actions);
         let letter = gtk::Label::new(Some(&c.status.to_string()));
         letter.add_css_class(status_color(c.status));
         letter.add_css_class("fern-git-letter");
@@ -763,7 +764,12 @@ impl ScmPanel {
             _ => "Changed",
         }));
         hbox.append(&letter);
-        let row = gtk::ListBoxRow::builder().child(&hbox).tooltip_text(&c.path).build();
+        // The buttons float over the end of the line (before the letter):
+        // showing them must not lay the row out again mid-click.
+        let overlay = gtk::Overlay::builder().child(&hbox).build();
+        actions.set_margin_end(letter.preferred_size().1.width() + 6);
+        overlay.add_overlay(&actions);
+        let row = gtk::ListBoxRow::builder().child(&overlay).tooltip_text(&c.path).build();
         let hover = gtk::EventControllerMotion::new();
         let a = actions.clone();
         hover.connect_enter(move |_, _, _| a.set_visible(true));

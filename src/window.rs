@@ -133,6 +133,7 @@ const CSS: &str = "
 .fern-activitybar { background-color: var(--fern-bg); border-right: 1px solid var(--fern-line); padding: 6px 0; }
 .fern-activitybar button { min-width: 40px; min-height: 40px; margin: 2px 5px; border-radius: 8px; }
 .fern-activitybar button image { -gtk-icon-size: 20px; }
+.fern-row-actions { padding-left: 16px; background-image: linear-gradient(to right, transparent, alpha(currentColor, 0.07) 16px), linear-gradient(to right, alpha(var(--fern-bg), 0), var(--fern-bg) 16px); }
 .fern-activitybar button.active { background-color: alpha(var(--accent-bg-color), 0.18); color: var(--accent-color); }
 .fern-sidebar { background-color: var(--fern-bg); }
 .fern-sidebar list, .fern-sidebar listview { background: transparent; }
