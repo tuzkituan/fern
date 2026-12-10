@@ -108,6 +108,13 @@ pub const COMMANDS: &[Command] = &[
     Command { title: "Preferences: Keyboard Shortcuts", action: "shortcuts" },
     Command { title: "Preferences: Color Theme", action: "color-theme" },
     Command { title: "Git: Checkout to…", action: "checkout" },
+    Command { title: "Go to Next Change", action: "next-change" },
+    Command { title: "Go to Previous Change", action: "prev-change" },
+    Command { title: "Git: Sync", action: "git-sync" },
+    Command { title: "Git: Stash", action: "git-stash" },
+    Command { title: "Git: Stash (Include Untracked)", action: "git-stash-untracked" },
+    Command { title: "Git: Pop Latest Stash", action: "git-stash-pop" },
+    Command { title: "Git: Apply Stash…", action: "git-stash-apply" },
     Command { title: "Git: Pull", action: "git-pull" },
     Command { title: "Git: Push", action: "git-push" },
     Command { title: "Git: Fetch", action: "git-fetch" },
@@ -182,6 +189,8 @@ popover.fern-peek.warning > contents { border-top: 2px solid #e5a50a; }
 
 struct StatusBar {
     widget: gtk::Box,
+    sync_button: gtk::Button,
+    blame: gtk::Label,
     sync: gtk::Box,
     sync_label: gtk::Label,
     branch: gtk::Button,
@@ -706,6 +715,13 @@ impl Workbench {
         let sync_label = gtk::Label::new(None);
         sync.append(&sync_label);
         widget.append(&sync);
+        // VS Code's sync button: pull then push, with the counts.
+        let sync_button = gtk::Button::builder().tooltip_text("Synchronize Changes").visible(false).build();
+        sync_button.add_css_class("flat");
+        sync_button.connect_clicked(|b| {
+            let _ = b.activate_action("win.git-sync", None);
+        });
+        widget.append(&sync_button);
         widget.append(&problems);
         widget.append(&lsp);
         widget.append(&message);
@@ -716,7 +732,11 @@ impl Workbench {
         widget.append(&utf8);
         widget.append(&eol);
         widget.append(&language);
-        StatusBar { widget, sync, sync_label, branch, problems, lsp, position, indent, eol, language, utf8, message }
+        let blame = label();
+        blame.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        blame.set_max_width_chars(28);
+        widget.insert_child_after(&blame, Some(&lsp));
+        StatusBar { widget, sync_button, blame, sync, sync_label, branch, problems, lsp, position, indent, eol, language, utf8, message }
     }
 
     fn setup_actions(self: &Rc<Self>, _app: &adw::Application) {
@@ -789,7 +809,7 @@ impl Workbench {
             "next-problem", "prev-problem", "save", "save-as", "add-cursor-above", "add-cursor-below",
             "select-all-matches", "cursor-undo", "cursors-line-ends", "paste", "fold", "unfold", "fold-all",
             "unfold-all", "fold-recursive", "unfold-recursive", "quick-fix", "signature-help", "find-references",
-            "peek-definition",
+            "peek-definition", "next-change", "prev-change",
         ];
         if editor_cmds.contains(&name) && editor.is_none() {
             return false;
@@ -836,6 +856,12 @@ impl Workbench {
                     true
                 }
                 "quick-fix" => { crate::intel::quick_fix(e); true }
+                "next-change" | "prev-change" => {
+                    if !crate::editor_git::step_change(e, name == "next-change") {
+                        self.toast("No changes in this file");
+                    }
+                    true
+                }
                 "signature-help" => { crate::intel::signature_help(e); true }
                 "fold" => { e.folding.fold_at_caret(); true }
                 "unfold" => { e.folding.unfold_at_caret(); true }
@@ -905,6 +931,11 @@ impl Workbench {
             "find-references" => self.find_references(),
             "workspace-symbols" => self.workspace_symbols(),
             "split-editor" => self.split_editor(),
+            "git-sync" => self.scm.run_action("sync"),
+            "git-stash" => self.scm.run_action("stash"),
+            "git-stash-untracked" => self.scm.run_action("stash-untracked"),
+            "git-stash-pop" => self.scm.run_action("stash-pop"),
+            "git-stash-apply" => self.scm.run_action("stash-apply"),
             "markdown-preview" => self.markdown_preview(false),
             "markdown-preview-side" => self.markdown_preview(true),
             "zen-mode" => self.toggle_zen(),
@@ -1092,6 +1123,8 @@ impl Workbench {
         let w2 = Rc::downgrade(self);
         let w3 = Rc::downgrade(self);
         let w4 = Rc::downgrade(self);
+        let w5 = Rc::downgrade(self);
+        let w6 = Rc::downgrade(self);
         *self.scm.callbacks.borrow_mut() = Some(git::Callbacks {
             open_diff: Box::new(move |root, rel, staged, status| {
                 if let Some(wb) = w.upgrade() {
@@ -1106,6 +1139,16 @@ impl Workbench {
             changed: Box::new(move |st| {
                 if let Some(wb) = w3.upgrade() {
                     wb.git_changed(st);
+                }
+            }),
+            worktree: Box::new(move || {
+                if let Some(wb) = w5.upgrade() {
+                    wb.reload_unmodified();
+                }
+            }),
+            open_commit: Box::new(move |root, hash, subject| {
+                if let Some(wb) = w6.upgrade() {
+                    wb.open_commit(root, hash, subject);
                 }
             }),
             busy: Box::new(move |label| {
@@ -1854,6 +1897,12 @@ impl Workbench {
         editor.set_scheme(&self.scheme_id());
         editor.intel.root_dir.replace(self.workspace.borrow().clone());
         let w = Rc::downgrade(self);
+        editor.git.on_repo_changed.replace(Some(Rc::new(move || {
+            if let Some(wb) = w.upgrade() {
+                wb.scm.refresh();
+            }
+        })));
+        let w = Rc::downgrade(self);
         let ew = Rc::downgrade(&editor);
         editor.intel.on_symbols.replace(Some(Rc::new(move || {
             if let (Some(wb), Some(e)) = (w.upgrade(), ew.upgrade())
@@ -1868,6 +1917,7 @@ impl Workbench {
                 let (line, col) = e.cursor();
                 if wb.active_editor().is_some_and(|a| Rc::ptr_eq(&a, &e)) {
                     wb.sections.follow(line as u32, col as u32);
+                    wb.status.blame.set_text(&crate::editor_git::status_text(&e).unwrap_or_default());
                 }
             }
         })));
@@ -2582,11 +2632,10 @@ impl Workbench {
         let in_repo = !st.root.as_os_str().is_empty();
         self.status.branch.set_visible(in_repo);
         if in_repo {
-            let mut label = format!("⎇ {}", if st.branch.is_empty() { "HEAD" } else { &st.branch });
-            if st.ahead > 0 || st.behind > 0 {
-                label.push_str(&format!("  {}↓ {}↑", st.behind, st.ahead));
-            }
+            let label = format!("⎇ {}", if st.branch.is_empty() { "HEAD" } else { &st.branch });
             self.status.branch.set_label(&label);
+            self.status.sync_button.set_label(&format!("⟳ {}↓ {}↑", st.behind, st.ahead));
+            self.status.sync_button.set_visible(st.upstream.is_some());
         }
         let mut marks = std::collections::HashMap::new();
         for c in st.unstaged.iter().chain(st.staged.iter()) {
@@ -2619,6 +2668,7 @@ impl Workbench {
             .flatten();
             if let Some(e) = weak.upgrade() {
                 e.set_git_base(base);
+                crate::editor_git::refresh(&e);
             }
         });
     }
@@ -2666,6 +2716,27 @@ impl Workbench {
         });
     }
 
+    /// Runs a git command for the branch picker, then refreshes.
+    fn git_then_refresh(self: &Rc<Self>, root: PathBuf, args: Vec<String>, done: &'static str) {
+        let w = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let r = gio::spawn_blocking(move || {
+                let a: Vec<&str> = args.iter().map(String::as_str).collect();
+                git::run(&root, &a)
+            })
+            .await
+            .unwrap_or_else(|_| Err("git failed".into()));
+            let Some(wb) = w.upgrade() else { return };
+            match r {
+                Ok(_) => wb.toast(done),
+                Err(e) => wb.toast(&e),
+            }
+            wb.scm.refresh();
+            wb.reload_unmodified();
+        });
+    }
+
+    /// The branch picker: switch, create (here or from another branch), delete.
     fn pick_branch(self: &Rc<Self>) {
         let Some(root) = self.scm.status.borrow().as_ref().map(|s| s.root.clone()) else {
             self.toast("Not a git repository");
@@ -2673,26 +2744,104 @@ impl Workbench {
         };
         let current = self.scm.status.borrow().as_ref().map(|s| s.branch.clone()).unwrap_or_default();
         let branches = git::branches(&root);
-        let items = branches
-            .iter()
-            .map(|b| (b.clone(), if *b == current { "current".to_string() } else { String::new() }))
-            .collect();
+        const ACTIONS: [&str; 3] = ["+ Create new branch…", "+ Create new branch from…", "Delete branch…"];
+        let mut items: Vec<(String, String)> = ACTIONS.iter().map(|a| (a.to_string(), String::new())).collect();
+        items.extend(branches.iter().map(|b| (b.clone(), if *b == current { "current".to_string() } else { String::new() })));
         let w = Rc::downgrade(self);
         palette::pick(&self.window, "Select a branch to check out", items, move |i| {
             let Some(wb) = w.upgrade() else { return };
-            let branch = branches[i].clone();
             let root = root.clone();
+            let ask_name = {
+                let wb = wb.clone();
+                let root = root.clone();
+                move |from: Option<String>| {
+                    let root = root.clone();
+                    let w = Rc::downgrade(&wb);
+                    crate::explorer::prompt(&wb.window, "Create Branch", from.as_deref().map(|f| format!("From {f}")).as_deref(), "", "Create", move |name| {
+                        let Some(wb) = w.upgrade() else { return };
+                        let name = name.trim().replace(' ', "-");
+                        if name.is_empty() {
+                            return;
+                        }
+                        let mut args = vec!["checkout".to_string(), "-q".into(), "-b".into(), name];
+                        args.extend(from.clone());
+                        wb.git_then_refresh(root.clone(), args, "Branch created");
+                    });
+                }
+            };
+            match i {
+                0 => ask_name(None),
+                1 => {
+                    let others = branches.clone();
+                    let items = others.iter().map(|b| (b.clone(), String::new())).collect();
+                    let wb2 = wb.clone();
+                    // After this picker closes.
+                    glib::idle_add_local_once(move || {
+                        palette::pick(&wb2.window, "Select a branch to create the new one from", items, move |j| ask_name(Some(others[j].clone())));
+                    });
+                }
+                2 => {
+                    let others: Vec<String> = branches.iter().filter(|b| **b != current).cloned().collect();
+                    let items = others.iter().map(|b| (b.clone(), String::new())).collect();
+                    let wb2 = wb.clone();
+                    glib::idle_add_local_once(move || {
+                        let w = Rc::downgrade(&wb2);
+                        palette::pick(&wb2.window, "Select a branch to delete", items, move |j| {
+                            if let Some(wb) = w.upgrade() {
+                                // -d refuses unmerged branches; git says why.
+                                wb.git_then_refresh(root.clone(), vec!["branch".into(), "-d".into(), others[j].clone()], "Branch deleted");
+                            }
+                        });
+                    });
+                }
+                _ => {
+                    let branch = branches[i - ACTIONS.len()].clone();
+                    wb.git_then_refresh(root, vec!["checkout".into(), "-q".into(), branch], "Switched branch");
+                }
+            }
+        });
+    }
+
+    /// A commit from COMMITS: pick one of its files, see what it changed.
+    fn open_commit(self: &Rc<Self>, root: &Path, hash: &str, subject: &str) {
+        let files = git::commit_files(root, hash);
+        let short = hash[..7.min(hash.len())].to_string();
+        let items = files.iter().map(|(st, p)| (p.clone(), format!("{st}  {short} {subject}"))).collect();
+        let w = Rc::downgrade(self);
+        let root = root.to_path_buf();
+        let hash = hash.to_string();
+        palette::pick(&self.window, &format!("Files changed in {short}"), items, move |i| {
+            let Some(wb) = w.upgrade() else { return };
+            let (st, rel) = files[i].clone();
+            let (root, hash, short) = (root.clone(), hash.clone(), short.clone());
             let w = Rc::downgrade(&wb);
             glib::spawn_future_local(async move {
-                let r = gio::spawn_blocking(move || git::run(&root, &["checkout", "-q", &branch]))
-                    .await
-                    .unwrap_or_else(|_| Err("git failed".into()));
+                let (r2, h2, rel2) = (root.clone(), hash.clone(), rel.clone());
+                let (old, new) = gio::spawn_blocking(move || {
+                    let old = if st == 'A' { String::new() } else { git::show(&r2, &format!("{h2}^:{rel2}")).unwrap_or_default() };
+                    let new = if st == 'D' { String::new() } else { git::show(&r2, &format!("{h2}:{rel2}")).unwrap_or_default() };
+                    (old, new)
+                })
+                .await
+                .unwrap_or_default();
                 let Some(wb) = w.upgrade() else { return };
-                if let Err(e) = r {
-                    wb.toast(&e);
-                }
-                wb.scm.refresh();
-                wb.reload_unmodified();
+                let path = root.join(&rel);
+                let w2 = Rc::downgrade(&wb);
+                let p = path.clone();
+                let left = format!("{short}^");
+                let view = DiffView::new(&path, false, &old, &new, (&left, &short), move || {
+                    if let Some(wb) = w2.upgrade() {
+                        wb.open_file(&p);
+                    }
+                });
+                let page = wb.tabs().append(&view.root);
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                page.set_title(&format!("{name} ({short})"));
+                page.set_tooltip(&glib::markup_escape_text(&path.to_string_lossy()));
+                page.set_icon(Some(&gio::ThemedIcon::new("fern-git-symbolic")));
+                view.set_scheme(&wb.scheme_id());
+                wb.diffs.borrow_mut().push(view);
+                wb.tabs().set_selected_page(&page);
             });
         });
     }

@@ -54,6 +54,152 @@ pub fn run_full(root: &Path, args: &[&str]) -> Result<(String, String), String> 
     }
 }
 
+/// Runs git with `input` on stdin.
+pub fn run_input(root: &Path, args: &[&str], input: &str) -> Result<String, String> {
+    use std::io::Write;
+    let mut child = git(root)
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let mut stdin = child.stdin.take().ok_or("no stdin")?;
+    let data = input.as_bytes().to_vec();
+    // Write from another thread: git may fill stdout before reading it all.
+    let writer = std::thread::spawn(move || stdin.write_all(&data));
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let _ = writer.join();
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().lines().last().unwrap_or("git failed").to_string())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BlameLine {
+    pub author: String,
+    pub mail: String,
+    /// Unix seconds.
+    pub time: i64,
+    pub summary: String,
+    /// Not committed yet (edited or new lines).
+    pub uncommitted: bool,
+}
+
+/// Who last changed each line of `contents` (the editor's text, which may
+/// have unsaved edits): `git blame --contents -`.
+pub fn blame(root: &Path, rel: &str, contents: &str) -> Result<Vec<BlameLine>, String> {
+    run_input(root, &["blame", "--porcelain", "--contents", "-", "--", rel], contents).map(|o| parse_blame(&o))
+}
+
+pub fn parse_blame(out: &str) -> Vec<BlameLine> {
+    let mut commits: std::collections::HashMap<String, BlameLine> = Default::default();
+    let mut lines: Vec<(usize, BlameLine)> = Vec::new();
+    let mut cur: Option<(String, usize)> = None;
+    for l in out.lines() {
+        if l.starts_with('\t') {
+            if let Some((sha, n)) = &cur
+                && let Some(c) = commits.get(sha) {
+                    lines.push((*n, c.clone()));
+                }
+            continue;
+        }
+        let mut parts = l.split(' ');
+        let first = parts.next().unwrap_or("");
+        if first.len() == 40 && first.chars().all(|c| c.is_ascii_hexdigit()) {
+            let final_line: usize = parts.nth(1).and_then(|n| n.parse().ok()).unwrap_or(1);
+            let uncommitted = first.chars().all(|c| c == '0');
+            commits.entry(first.to_string()).or_insert_with(|| BlameLine {
+                author: String::new(),
+                mail: String::new(),
+                time: 0,
+                summary: String::new(),
+                uncommitted,
+            });
+            cur = Some((first.to_string(), final_line.saturating_sub(1)));
+            continue;
+        }
+        let Some((sha, _)) = &cur else { continue };
+        let Some(c) = commits.get_mut(sha) else { continue };
+        let rest = l.split_once(' ').map(|x| x.1).unwrap_or("");
+        match first {
+            "author" => c.author = rest.to_string(),
+            "author-mail" => c.mail = rest.trim_matches(|ch| ch == '<' || ch == '>').to_string(),
+            "author-time" => c.time = rest.parse().unwrap_or(0),
+            "summary" => c.summary = rest.to_string(),
+            _ => {}
+        }
+    }
+    let n = lines.iter().map(|(i, _)| i + 1).max().unwrap_or(0);
+    let mut out = vec![None; n];
+    for (i, b) in lines {
+        out[i] = Some(b);
+    }
+    out.into_iter()
+        .map(|b| b.unwrap_or(BlameLine { author: String::new(), mail: String::new(), time: 0, summary: String::new(), uncommitted: true }))
+        .collect()
+}
+
+/// "now", "5 minutes ago", "3 days ago", "2 years ago".
+pub fn relative_time(seconds_ago: i64) -> String {
+    let s = seconds_ago.max(0);
+    let (n, unit) = match s {
+        0..=59 => return "now".into(),
+        60..=3599 => (s / 60, "minute"),
+        3600..=86_399 => (s / 3600, "hour"),
+        86_400..=604_799 => (s / 86_400, "day"),
+        604_800..=2_629_799 => (s / 604_800, "week"),
+        2_629_800..=31_557_599 => (s / 2_629_800, "month"),
+        _ => (s / 31_557_600, "year"),
+    };
+    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
+}
+
+/// Puts `text` into the index as the staged content of `rel`.
+pub fn stage_blob(root: &Path, rel: &str, text: &str) -> Result<(), String> {
+    let hash = run_input(root, &["hash-object", "-w", "--stdin"], text)?;
+    let mode = run(root, &["ls-files", "-s", "--", rel])
+        .ok()
+        .and_then(|o| o.split_whitespace().next().map(String::from))
+        .unwrap_or_else(|| "100644".into());
+    run(root, &["update-index", "--cacheinfo", &format!("{mode},{},{rel}", hash.trim())]).map(|_| ())
+}
+
+/// `git stash list`: (ref, description).
+pub fn stash_list(root: &Path) -> Vec<(String, String)> {
+    run(root, &["stash", "list", "--format=%gd%x1f%s"])
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split_once('\x1f').map(|(a, b)| (a.to_string(), b.to_string())))
+        .collect()
+}
+
+/// Recent commits: (hash, author, relative date, subject).
+pub fn log(root: &Path, n: usize) -> Vec<(String, String, String, String)> {
+    run(root, &["log", &format!("-{n}"), "--format=%H%x1f%an%x1f%ar%x1f%s"])
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let mut p = l.split('\x1f');
+            Some((p.next()?.into(), p.next()?.into(), p.next()?.into(), p.next()?.into()))
+        })
+        .collect()
+}
+
+/// Files a commit changed: (status letter, path).
+pub fn commit_files(root: &Path, hash: &str) -> Vec<(char, String)> {
+    run(root, &["show", "--name-status", "--format=", "--no-renames", hash])
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let (st, path) = l.split_once('\t')?;
+            Some((st.chars().next()?, path.to_string()))
+        })
+        .collect()
+}
+
 pub fn toplevel(dir: &Path) -> Option<PathBuf> {
     run(dir, &["rev-parse", "--show-toplevel"]).ok().map(|s| PathBuf::from(s.trim()))
 }
@@ -146,6 +292,10 @@ pub struct Callbacks {
     pub changed: Box<dyn Fn(&Status)>,
     /// A long git command started (with a label) or finished (None).
     pub busy: Box<dyn Fn(Option<&str>)>,
+    /// Git changed files on disk (pull, stash): reload what is open.
+    pub worktree: Box<dyn Fn()>,
+    /// A commit in COMMITS was chosen: (root, hash, subject).
+    pub open_commit: Box<dyn Fn(&Path, &str, &str)>,
 }
 
 pub struct ScmPanel {
@@ -165,6 +315,9 @@ pub struct ScmPanel {
     timer: RefCell<Option<glib::SourceId>>,
     pub callbacks: RefCell<Option<Callbacks>>,
     me: RefCell<std::rc::Weak<ScmPanel>>,
+    commits: gtk::ListBox,
+    commits_box: gtk::Box,
+    commit_ids: RefCell<Vec<(String, String)>>,
 }
 
 impl ScmPanel {
@@ -221,6 +374,19 @@ impl ScmPanel {
         let repo = gtk::Box::new(gtk::Orientation::Vertical, 0);
         repo.append(&compose);
         repo.append(&scrolled);
+        // COMMITS: the recent history, as VS Code's Source Control Graph.
+        let commits = gtk::ListBox::new();
+        commits.add_css_class("navigation-sidebar");
+        let commits_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        commits_box.append(
+            &gtk::ScrolledWindow::builder()
+                .child(&commits)
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .height_request(220)
+                .vexpand(true)
+                .build(),
+        );
+        repo.append(&crate::outline::section("COMMITS", false, commits_box.upcast_ref()));
 
         let init = gtk::Button::builder().label("Initialize Repository").halign(gtk::Align::Center).build();
         init.add_css_class("pill");
@@ -278,6 +444,9 @@ impl ScmPanel {
             timer: RefCell::default(),
             callbacks: RefCell::default(),
             me: RefCell::default(),
+            commits: commits.clone(),
+            commits_box: commits_box.clone(),
+            commit_ids: RefCell::default(),
         });
         panel.me.replace(Rc::downgrade(&panel));
 
@@ -293,7 +462,7 @@ impl ScmPanel {
 
         let menu = gio::Menu::new();
         let sync = gio::Menu::new();
-        for (label, action) in [("Pull", "pull"), ("Push", "push"), ("Fetch", "fetch")] {
+        for (label, action) in [("Sync", "sync"), ("Pull", "pull"), ("Push", "push"), ("Fetch", "fetch")] {
             sync.append(Some(label), Some(&format!("scm.{action}")));
         }
         menu.append_section(None, &sync);
@@ -302,13 +471,23 @@ impl ScmPanel {
             changes.append(Some(label), Some(&format!("scm.{action}")));
         }
         menu.append_section(None, &changes);
+        let stash = gio::Menu::new();
+        for (label, action) in [
+            ("Stash", "stash"),
+            ("Stash (Include Untracked)", "stash-untracked"),
+            ("Pop Latest Stash", "stash-pop"),
+            ("Apply Stash…", "stash-apply"),
+        ] {
+            stash.append(Some(label), Some(&format!("scm.{action}")));
+        }
+        menu.append_section(None, &stash);
         let more = gtk::MenuButton::builder().icon_name("view-more-symbolic").menu_model(&menu).tooltip_text("More Actions").build();
         more.add_css_class("flat");
         header.append(&more);
         panel.more.replace(Some(more.clone()));
 
         let group = gio::SimpleActionGroup::new();
-        for name in ["pull", "push", "fetch", "stage-all", "unstage-all", "discard-all"] {
+        for name in ["sync", "pull", "push", "fetch", "stage-all", "unstage-all", "discard-all", "stash", "stash-untracked", "stash-pop", "stash-apply"] {
             let a = gio::SimpleAction::new(name, None);
             let w = Rc::downgrade(&panel);
             a.connect_activate(move |_, _| {
@@ -319,6 +498,21 @@ impl ScmPanel {
             group.add_action(&a);
         }
         panel.widget.insert_action_group("scm", Some(&group));
+
+        let w = Rc::downgrade(&panel);
+        commits_box.connect_visible_notify(move |b| {
+            if b.is_visible()
+                && let Some(p) = w.upgrade() {
+                    p.load_commits();
+                }
+        });
+        let w = Rc::downgrade(&panel);
+        commits.connect_row_activated(move |_, row| {
+            let Some(p) = w.upgrade() else { return };
+            let Some((hash, subject)) = p.commit_ids.borrow().get(row.index() as usize).cloned() else { return };
+            let (Some(root), Some(cb)) = (p.root(), &*p.callbacks.borrow()) else { return };
+            (cb.open_commit)(&root, &hash, &subject);
+        });
 
         let w = Rc::downgrade(&panel);
         panel.commit.connect_clicked(move |_| {
@@ -402,6 +596,7 @@ impl ScmPanel {
                         (cb.changed)(&st);
                     }
                     p.status.replace(Some(st));
+                    p.load_commits();
                 }
                 _ => {
                     stack.set_visible_child_name("empty");
@@ -412,6 +607,42 @@ impl ScmPanel {
                 }
             }
         });
+    }
+
+    /// Fills COMMITS, only while it is open.
+    fn load_commits(&self) {
+        if !self.commits_box.is_visible() {
+            return;
+        }
+        let Some(root) = self.root() else { return };
+        let w = self.weak();
+        glib::spawn_future_local(async move {
+            let list = gio::spawn_blocking(move || log(&root, 100)).await.unwrap_or_default();
+            let Some(p) = w.upgrade() else { return };
+            p.commits.remove_all();
+            let mut ids = Vec::new();
+            for (hash, author, when, subject) in list {
+                let row = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                let s = gtk::Label::builder().label(&subject).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).build();
+                row.append(&s);
+                let m = gtk::Label::builder()
+                    .label(format!("{author} · {when} · {}", &hash[..7.min(hash.len())]))
+                    .xalign(0.0)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .build();
+                m.add_css_class("dim-label");
+                m.add_css_class("caption");
+                row.append(&m);
+                row.set_tooltip_text(Some(&subject));
+                p.commits.append(&row);
+                ids.push((hash, subject));
+            }
+            p.commit_ids.replace(ids);
+        });
+    }
+
+    pub fn run_action(&self, name: &str) {
+        self.action(name);
     }
 
     fn weak(&self) -> std::rc::Weak<ScmPanel> {
@@ -578,6 +809,27 @@ impl ScmPanel {
                 let has_upstream = self.status.borrow().as_ref().is_some_and(|s| s.upstream.is_some());
                 if has_upstream { vec!["push"] } else { vec!["push", "-u", "origin", "HEAD"] }
             }
+            // Pull, then push; spawn() knows this marker.
+            "sync" => vec!["sync"],
+            "stash" => vec!["stash", "push"],
+            "stash-untracked" => vec!["stash", "push", "--include-untracked"],
+            "stash-pop" => vec!["stash", "pop"],
+            "stash-apply" => {
+                let stashes = stash_list(&root);
+                if stashes.is_empty() {
+                    toast(&self.widget, "There are no stashes");
+                    return;
+                }
+                let Some(win) = self.widget.root().and_downcast::<adw::ApplicationWindow>() else { return };
+                let items = stashes.iter().map(|(r, d)| (d.clone(), r.clone())).collect();
+                let w = self.weak();
+                crate::palette::pick(&win, "Pick a stash to apply", items, move |i| {
+                    if let Some(p) = w.upgrade() {
+                        p.spawn(root.clone(), vec!["stash".into(), "apply".into(), stashes[i].0.clone()], Some("Stash applied"));
+                    }
+                });
+                return;
+            }
             "stage-all" => vec!["add", "-A"],
             "unstage-all" => vec!["reset", "-q"],
             "discard-all" => {
@@ -603,6 +855,9 @@ impl ScmPanel {
             "pull" => Some("Pulled"),
             "push" => Some("Pushed"),
             "fetch" => Some("Fetched"),
+            "sync" => Some("Synced"),
+            "stash" | "stash-untracked" => Some("Changes stashed"),
+            "stash-pop" => Some("Stash popped"),
             _ => None,
         };
         self.spawn(root, args.into_iter().map(String::from).collect(), done);
@@ -706,6 +961,8 @@ impl ScmPanel {
             Some("pull") => "Pulling…",
             Some("push") => "Pushing…",
             Some("fetch") => "Fetching…",
+            Some("sync") => "Syncing…",
+            Some("stash") => "Stashing…",
             Some("commit") => "Committing…",
             Some("init") => "Initializing…",
             Some("restore") | Some("reset") => "Discarding…",
@@ -713,9 +970,14 @@ impl ScmPanel {
         };
         self.set_busy(Some(label));
         let op = args.first().cloned().unwrap_or_default();
+        let has_upstream = self.status.borrow().as_ref().is_some_and(|s| s.upstream.is_some());
         let w = self.weak();
         glib::spawn_future_local(async move {
             let r = gio::spawn_blocking(move || {
+                if args.first().map(String::as_str) == Some("sync") {
+                    run_full(&root, &["pull", "--ff-only"])?;
+                    return if has_upstream { run_full(&root, &["push"]) } else { run_full(&root, &["push", "-u", "origin", "HEAD"]) };
+                }
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
                 run_full(&root, &args)
             })
@@ -730,6 +992,7 @@ impl ScmPanel {
                         "pull" if said(&out, "Already up to date") => Some("Already up to date".to_string()),
                         "pull" => out.lines().rev().find(|l| l.contains("changed")).map(|l| format!("Pulled: {}", l.trim())),
                         "push" if said(&err, "Everything up-to-date") => Some("Everything up to date".to_string()),
+                        "stash" if said(&out, "No local changes to save") => Some("No saved changes to stash".to_string()),
                         _ => None,
                     };
                     if let Some(m) = msg.or(done.map(String::from)) {
@@ -738,6 +1001,11 @@ impl ScmPanel {
                 }
                 Err(e) => toast(&p.widget, &e),
             }
+            // These change files on disk: open editors reload them.
+            if matches!(op.as_str(), "pull" | "sync" | "stash" | "restore")
+                && let Some(cb) = &*p.callbacks.borrow() {
+                    (cb.worktree)();
+                }
             p.refresh();
         });
     }
@@ -750,6 +1018,24 @@ fn toast(widget: &impl IsA<gtk::Widget>, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blame_porcelain_and_times() {
+        let sha = "a".repeat(40);
+        let zero = "0".repeat(40);
+        let out = format!(
+            "{sha} 1 1 2\nauthor Tuan\nauthor-mail <t@x>\nauthor-time 1000\nsummary First\nfilename f\n\tline one\n{sha} 2 2\n\tline two\n{zero} 3 3 1\nauthor Not Committed Yet\nauthor-mail <not.committed.yet>\nauthor-time 2000\nsummary Version of f from -\n\tnew line\n"
+        );
+        let b = parse_blame(&out);
+        assert_eq!(b.len(), 3);
+        assert_eq!(b[0].author, "Tuan");
+        assert_eq!(b[1].summary, "First");
+        assert_eq!(b[0].mail, "t@x");
+        assert!(b[2].uncommitted && !b[0].uncommitted);
+        assert_eq!(relative_time(30), "now");
+        assert_eq!(relative_time(3 * 86_400), "3 days ago");
+        assert_eq!(relative_time(3600), "1 hour ago");
+    }
 
     #[test]
     fn branch_header() {

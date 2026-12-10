@@ -40,6 +40,7 @@ pub struct Editor {
     auto_close_on: Cell<bool>,
     fold_timer: RefCell<Option<glib::SourceId>>,
     pub intel: crate::intel::State,
+    pub git: crate::editor_git::State,
 }
 
 impl std::ops::Deref for Editor {
@@ -80,6 +81,7 @@ impl Editor {
         map.add_css_class("fern-minimap");
 
         let intel = crate::intel::State::new(&view);
+        let git = crate::editor_git::State::new(&view);
         // Sticky scroll and the lightbulb float over the text, not the minimap.
         let text_overlay = gtk::Overlay::builder().child(&scrolled).hexpand(true).build();
         text_overlay.add_overlay(&intel.sticky);
@@ -112,6 +114,7 @@ impl Editor {
             auto_close_on: Cell::new(true),
             fold_timer: RefCell::default(),
             intel,
+            git,
         });
         editor.find.connect(&editor);
 
@@ -191,6 +194,7 @@ impl Editor {
         editor.view.add_controller(click);
 
         crate::intel::install(&editor, &vadj);
+        crate::editor_git::install(&editor);
         let weak = Rc::downgrade(&editor);
         vadj.connect_value_changed(move |_| {
             if let Some(e) = weak.upgrade()
@@ -228,6 +232,7 @@ impl Editor {
         self.view.set_guides(s.indent_guides);
         self.auto_close_on.set(s.auto_close_brackets);
         self.intel.sticky_on.set(s.sticky_scroll);
+        self.git.on.set(s.inline_blame);
         self.intel.inlays_on.set(s.inlay_hints);
         if !s.inlay_hints {
             crate::intel::clear_inlays(self);
@@ -282,6 +287,11 @@ impl Editor {
             }
             crate::intel::update_sticky(&e);
         });
+    }
+
+    /// A click on a change bar.
+    pub fn change_gutter_activate(&self, cb: Box<dyn Fn(u32)>) {
+        self.change_gutter.set_on_activate(cb);
     }
 
     pub fn set_scheme(&self, id: &str) {

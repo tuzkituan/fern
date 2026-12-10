@@ -5,6 +5,7 @@ mod diff;
 mod document;
 mod editing;
 mod editor;
+mod editor_git;
 mod explorer;
 mod folding;
 mod git;

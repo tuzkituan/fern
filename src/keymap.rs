@@ -97,6 +97,8 @@ pub const BINDINGS: &[Binding] = &[
     b("ctrl+.", "quick-fix", Editor),
     b("ctrl+shift+space", "signature-help", Editor),
     b("f8", "next-problem", NotTerminal),
+    b("alt+f3", "next-change", Editor),
+    b("shift+alt+f3", "prev-change", Editor),
     b("shift+f8", "prev-problem", NotTerminal),
     // Find
     b("ctrl+f", "find", NotTerminal),

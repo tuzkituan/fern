@@ -823,11 +823,37 @@ pub fn show_problem(e: &Rc<Editor>, d: &lsp::Diag, index: usize, total: usize) {
 
 // ---- definition peek ----
 
+/// Shows `panel` inline under the caret line (above it when there is
+/// little room below), like VS Code's peek views. It closes when the caret
+/// leaves the line, on Escape, or when another panel opens.
+pub fn show_inline(e: &Rc<Editor>, panel: &gtk::Box, max_height: i32) {
+    close_popups(e);
+    let Some(overlay) = e.intel.text_overlay.borrow().clone() else { return };
+    let loc = e.view.iter_location(&caret(e));
+    let (_, y) = e.view.buffer_to_window_coords(gtk::TextWindowType::Widget, 0, loc.y());
+    let below = e.view.height() - (y + loc.height());
+    let height = max_height.min(below.max(y) - 8).max(80);
+    let gutter = sourceview5::prelude::ViewExt::gutter(e.view.upcast_ref::<sourceview5::View>(), gtk::TextWindowType::Left);
+    panel.set_valign(gtk::Align::Start);
+    panel.set_size_request(-1, -1);
+    panel.set_height_request(height);
+    panel.set_margin_start(gutter.width());
+    panel.set_margin_end(16);
+    panel.set_margin_top(if below >= height + 8 { y + loc.height() + 2 } else { (y - height - 2).max(0) });
+    overlay.add_overlay(panel);
+    e.intel.peek_panel.replace(Some((panel.clone().upcast(), caret(e).line())));
+}
+
+pub fn close_inline(e: &Editor) {
+    close_peek(e);
+}
+
 /// Alt+F12: the definition in a small read-only editor shown inline under
 /// the caret line, like VS Code's peek. Enter opens the file, Escape closes.
 pub fn peek(e: &Rc<Editor>, path: &Path, text: &str, line: i32, col: i32, open: Rc<dyn Fn()>) {
-    close_popups(e);
-    let Some(overlay) = e.intel.text_overlay.borrow().clone() else { return };
+    if e.intel.text_overlay.borrow().is_none() {
+        return;
+    }
     let buf = sourceview5::Buffer::new(None);
     let lm = sourceview5::LanguageManager::default();
     buf.set_language(lm.guess_language(Some(path), None::<&str>).as_ref());
@@ -878,19 +904,7 @@ pub fn peek(e: &Rc<Editor>, path: &Path, text: &str, line: i32, col: i32, open: 
     panel.append(&header);
     panel.append(&scroll);
 
-    // Under the caret line, or above it when there is little room below.
-    let loc = e.view.iter_location(&caret(e));
-    let (_, y) = e.view.buffer_to_window_coords(gtk::TextWindowType::Widget, 0, loc.y());
-    let below = e.view.height() - (y + loc.height());
-    let height = 320.min(below.max(y) - 8).max(120);
-    let gutter = sourceview5::prelude::ViewExt::gutter(e.view.upcast_ref::<sourceview5::View>(), gtk::TextWindowType::Left);
-    panel.set_valign(gtk::Align::Start);
-    panel.set_height_request(height);
-    panel.set_margin_start(gutter.width());
-    panel.set_margin_end(16);
-    panel.set_margin_top(if below >= height + 8 { y + loc.height() + 2 } else { (y - height - 2).max(0) });
-    overlay.add_overlay(&panel);
-    e.intel.peek_panel.replace(Some((panel.clone().upcast(), caret(e).line())));
+    show_inline(e, &panel, 320);
 
     let w = Rc::downgrade(e);
     let o = open.clone();

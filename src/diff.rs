@@ -47,6 +47,57 @@ pub fn markers(old: &str, new: &str) -> HashMap<u32, Kind> {
     out
 }
 
+/// One change between the committed text and the editor's: the old lines
+/// it replaced and where the new lines are (0-based lines).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hunk {
+    pub old_start: usize,
+    pub old_lines: Vec<String>,
+    pub new_start: usize,
+    pub new_len: usize,
+}
+
+impl Hunk {
+    /// The gutter line that shows this change (a deletion marks the line above).
+    pub fn marker_line(&self) -> usize {
+        if self.new_len == 0 { self.new_start.saturating_sub(1) } else { self.new_start }
+    }
+
+    pub fn covers(&self, line: usize) -> bool {
+        if self.new_len == 0 { line == self.marker_line() } else { (self.new_start..self.new_start + self.new_len).contains(&line) }
+    }
+}
+
+pub fn hunks(old: &str, new: &str) -> Vec<Hunk> {
+    let ol: Vec<&str> = old.lines().collect();
+    diff_lines(old, new)
+        .ops()
+        .iter()
+        .filter_map(|op| {
+            let (o, olen, n, nlen) = match *op {
+                DiffOp::Equal { .. } => return None,
+                DiffOp::Delete { old_index, old_len, new_index } => (old_index, old_len, new_index, 0),
+                DiffOp::Insert { old_index, new_index, new_len } => (old_index, 0, new_index, new_len),
+                DiffOp::Replace { old_index, old_len, new_index, new_len } => (old_index, old_len, new_index, new_len),
+            };
+            Some(Hunk { old_start: o, old_lines: ol[o..o + olen].iter().map(|s| s.to_string()).collect(), new_start: n, new_len: nlen })
+        })
+        .collect()
+}
+
+/// `old` with one hunk's old lines replaced by `new_lines`: what the index
+/// holds once that change alone is staged.
+pub fn apply_hunk(old: &str, h: &Hunk, new_lines: &[String]) -> String {
+    let mut lines: Vec<String> = old.lines().map(String::from).collect();
+    let end = (h.old_start + h.old_lines.len()).min(lines.len());
+    lines.splice(h.old_start.min(lines.len())..end, new_lines.iter().cloned());
+    let mut out = lines.join("\n");
+    if old.ends_with('\n') || old.is_empty() {
+        out.push('\n');
+    }
+    out
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Side {
     Same,
@@ -199,6 +250,8 @@ mod imp {
     #[derive(Default)]
     pub struct ChangeGutter {
         pub lines: RefCell<HashMap<u32, Kind>>,
+        /// Clicking a change bar (the hunk peek).
+        pub on_activate: RefCell<Option<Box<dyn Fn(u32)>>>,
     }
 
     #[glib::object_subclass]
@@ -218,6 +271,16 @@ mod imp {
     impl WidgetImpl for ChangeGutter {}
 
     impl GutterRendererImpl for ChangeGutter {
+        fn query_activatable(&self, iter: &gtk::TextIter, _area: &gdk::Rectangle) -> bool {
+            self.lines.borrow().contains_key(&(iter.line() as u32))
+        }
+
+        fn activate(&self, iter: &gtk::TextIter, _area: &gdk::Rectangle, _button: u32, _state: gdk::ModifierType, _n: i32) {
+            if let Some(cb) = &*self.on_activate.borrow() {
+                cb(iter.line() as u32);
+            }
+        }
+
         fn snapshot_line(&self, snapshot: &gtk::Snapshot, lines: &sourceview5::GutterLines, line: u32) {
             let Some(kind) = self.lines.borrow().get(&line).copied() else { return };
             let (y, h) = lines.line_yrange(line, sourceview5::GutterRendererAlignmentMode::Cell);
@@ -242,6 +305,10 @@ impl ChangeGutter {
         glib::Object::new()
     }
 
+    pub fn set_on_activate(&self, cb: Box<dyn Fn(u32)>) {
+        self.imp().on_activate.replace(Some(cb));
+    }
+
     pub fn set_lines(&self, lines: HashMap<u32, Kind>) {
         self.imp().lines.replace(lines);
         self.queue_draw();
@@ -261,6 +328,22 @@ mod tests {
         assert_eq!(m.get(&0), Some(&Kind::Deleted));
         let m = markers("a\n", "a\nb\n");
         assert_eq!(m.get(&1), Some(&Kind::Added));
+    }
+
+    #[test]
+    fn hunks_and_staging_one_change() {
+        let old = "a\nb\nc\nd\n";
+        let new = "a\nB\nc\nd\ne\n";
+        let hs = hunks(old, new);
+        assert_eq!(hs.len(), 2);
+        assert_eq!(hs[0], Hunk { old_start: 1, old_lines: vec!["b".into()], new_start: 1, new_len: 1 });
+        assert!(hs[1].covers(4) && hs[1].old_lines.is_empty());
+        // Staging only the first change leaves the addition unstaged.
+        assert_eq!(apply_hunk(old, &hs[0], &["B".into()]), "a\nB\nc\nd\n");
+        // A deletion marks the line above it.
+        let d = &hunks("a\nb\nc\n", "a\nc\n")[0];
+        assert_eq!((d.marker_line(), d.new_len), (0, 0));
+        assert_eq!(apply_hunk("a\nb\nc\n", d, &[]), "a\nc\n");
     }
 
     #[test]

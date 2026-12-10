@@ -90,6 +90,23 @@ impl Document {
         doc
     }
 
+    /// The committed text the change bars compare with.
+    pub fn git_base(&self) -> Option<String> {
+        self.git_base.borrow().clone()
+    }
+
+    /// The changes against the committed text, as the change bars show them.
+    pub fn hunks(&self) -> Vec<crate::diff::Hunk> {
+        let Some(base) = self.git_base() else { return Vec::new() };
+        let (start, end) = self.buffer.bounds();
+        let mut text = self.buffer.text(&start, &end, true).to_string();
+        if base.ends_with('\n') && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        let base = if self.crlf.get() { base.replace("\r\n", "\n") } else { base };
+        crate::diff::hunks(&base, &text)
+    }
+
     pub fn add_gutter(&self, g: &ChangeGutter) {
         self.gutters.borrow_mut().push(g.downgrade());
         self.update_git_markers();

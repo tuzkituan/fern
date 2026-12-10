@@ -30,7 +30,7 @@ pub struct Sections {
 }
 
 /// A collapsible section header: chevron and title, VS Code style.
-fn section(title: &str, expanded: bool, content: &gtk::Widget) -> gtk::Box {
+pub fn section(title: &str, expanded: bool, content: &gtk::Widget) -> gtk::Box {
     let header = gtk::Button::new();
     header.add_css_class("flat");
     header.add_css_class("fern-section-header");
