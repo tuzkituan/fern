@@ -2921,6 +2921,8 @@ impl Workbench {
             view.set_scheme(&wb.scheme_id());
             wb.diffs.borrow_mut().push(view);
             wb.tabs().set_selected_page(&page);
+            // Replacing the preview selected this page before it had a title.
+            wb.update_status();
         });
     }
 
@@ -3368,12 +3370,28 @@ impl Workbench {
             }
             None => {
                 // Settings or a diff tab: use the tab's own title.
-                let t = self.tabs().selected_page().map(|p| p.title().to_string()).unwrap_or_else(|| "Fern".into());
-                self.title.set_title(&t);
-                self.window.set_title(Some(&if t == "Fern" { t.clone() } else { format!("{t} - Fern") }));
+                let t = self.tabs().selected_page().map(|p| p.title().to_string()).filter(|t| !t.is_empty());
+                match t {
+                    Some(t) => {
+                        self.title.set_title(&t);
+                        self.window.set_title(Some(&format!("{t} - Fern")));
+                    }
+                    // Nothing open: the project is the title, in full size.
+                    None => {
+                        let t = if ws_name.is_empty() { "Fern".to_string() } else { ws_name.clone() };
+                        self.title.set_title(&t);
+                        self.window.set_title(Some(&if t == "Fern" { t.clone() } else { format!("{t} - Fern") }));
+                        self.title.set_subtitle("");
+                        return self.update_status_rest(editor);
+                    }
+                }
             }
         }
         self.title.set_subtitle(&ws_name);
+        self.update_status_rest(editor);
+    }
+
+    fn update_status_rest(&self, editor: Option<Rc<Editor>>) {
 
         let visible = editor.is_some();
         for w in [
