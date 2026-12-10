@@ -225,6 +225,9 @@ pub struct Workbench {
     sidebar_stack: gtk::Stack,
     sections: Rc<crate::outline::Sections>,
     previews: RefCell<Vec<Rc<crate::markdown::Preview>>>,
+    /// The diff tab Source Control opened last, until it is kept: the next
+    /// one replaces it, as VS Code's preview diffs do.
+    diff_preview: RefCell<Option<glib::WeakRef<gtk::Box>>>,
     /// Problems the last task's output named, beside the language servers'.
     task_problems: RefCell<Vec<(PathBuf, lsp::Diag)>>,
     last_task: RefCell<Option<crate::tasks::Task>>,
@@ -572,6 +575,7 @@ impl Workbench {
             sidebar_stack,
             sections,
             previews: RefCell::default(),
+            diff_preview: RefCell::default(),
             task_problems: RefCell::default(),
             last_task: RefCell::default(),
             toolbar: toolbar.clone(),
@@ -1524,6 +1528,11 @@ impl Workbench {
             let e = wb.editors.borrow().iter().find(|e| e.root.upcast_ref::<gtk::Widget>() == &child).cloned();
             if let Some(e) = e {
                 wb.pin(&e);
+            }
+            let is_diff_preview = wb.diff_preview.borrow().as_ref().and_then(|r| r.upgrade()).is_some_and(|b| b.upcast_ref::<gtk::Widget>() == &child);
+            if is_diff_preview {
+                wb.diff_preview.take();
+                page.set_indicator_icon(None::<&gio::Icon>);
             }
         });
         // The group the user works in is the active one.
@@ -2857,10 +2866,6 @@ impl Workbench {
 
     fn open_diff(self: &Rc<Self>, root: &Path, rel: &str, staged: bool, status: char) {
         let path = root.join(rel);
-        let existing = self.diffs.borrow().iter().find(|d| d.key == (path.clone(), staged)).cloned();
-        if let Some(d) = existing {
-            self.close_widget(&d.root);
-        }
         let root = root.to_path_buf();
         let rel = rel.to_string();
         let w = Rc::downgrade(self);
@@ -2887,7 +2892,28 @@ impl Workbench {
                     wb.open_file(&p);
                 }
             });
-            let page = wb.tabs().append(&view.root);
+            // Same diff open: refresh it in place. Otherwise take the place
+            // of the preview diff, if there is one.
+            let existing = wb.diffs.borrow().iter().find(|d| d.key == (path.clone(), staged)).map(|d| d.root.clone());
+            let preview = wb.diff_preview.borrow().as_ref().and_then(|r| r.upgrade()).filter(|b| wb.group_of(b).is_some());
+            let was_preview = existing.is_some() && existing == preview;
+            let replace = existing.clone().or_else(|| preview.clone());
+            let page = match replace.as_ref().and_then(|old| wb.group_of(old).map(|v| (v.clone(), v.page_position(&v.page(old))))) {
+                Some((v, pos)) => {
+                    wb.set_active_group(&v);
+                    v.insert(&view.root, pos + 1)
+                }
+                None => wb.tabs().append(&view.root),
+            };
+            if let Some(old) = &replace {
+                wb.close_widget(old);
+            }
+            // A kept diff stays kept when refreshed.
+            if existing.is_none() || was_preview {
+                page.set_indicator_icon(Some(&gio::ThemedIcon::new("view-reveal-symbolic")));
+                page.set_indicator_tooltip("Preview: click to keep this tab open");
+                wb.diff_preview.replace(Some(view.root.downgrade()));
+            }
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             page.set_title(&format!("{name} ({})", labels.1));
             page.set_tooltip(&glib::markup_escape_text(&path.to_string_lossy()));
