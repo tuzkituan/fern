@@ -175,7 +175,8 @@ const CSS: &str = "
 .fern-activitybar button image { -gtk-icon-size: 20px; }
 .fern-row-actions { padding-left: 16px; background-image: linear-gradient(to right, transparent, alpha(currentColor, 0.07) 16px), linear-gradient(to right, alpha(var(--fern-bg), 0), var(--fern-bg) 16px); }
 .fern-activitybar button.active { background-color: alpha(var(--accent-bg-color), 0.18); color: var(--accent-color); }
-.fern-sidebar { background-color: var(--fern-bg); }
+/* Sidebar text a step below the code's, as in VS Code. */
+.fern-sidebar { background-color: var(--fern-bg); color: alpha(var(--window-fg-color), 0.8); }
 .fern-sidebar list, .fern-sidebar listview { background: transparent; }
 .fern-sidebar .navigation-sidebar > row { min-height: 26px; padding-top: 0; padding-bottom: 0; margin-top: 0; margin-bottom: 0; }
 .fern-headerbar { background-color: var(--fern-bg); box-shadow: inset 0 -1px var(--fern-line); }

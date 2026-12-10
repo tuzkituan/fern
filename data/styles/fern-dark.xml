@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Adwaita Dark with brighter plain text: its own #C0BFBC reads as dimmed
+     next to the rest of the window. Everything else comes from Adwaita Dark. -->
+<style-scheme id="fern-dark" name="Fern Dark" version="1.0" parent-scheme="Adwaita-dark">
+  <author>Fern</author>
+  <description>Adwaita Dark with brighter text</description>
+  <metadata>
+    <property name="variant">dark</property>
+    <property name="light-variant">Adwaita</property>
+  </metadata>
+  <style name="text" background="#1d1d20" foreground="#DEDDDA"/>
+  <style name="cursor" foreground="#DEDDDA"/>
+</style-scheme>

@@ -85,7 +85,7 @@ impl Default for Settings {
         Settings {
             theme: "system".into(),
             editor_scheme_light: "Adwaita".into(),
-            editor_scheme_dark: "Adwaita-dark".into(),
+            editor_scheme_dark: "fern-dark".into(),
             app_font: "Noto Sans 10".into(),
             font: CODE_FONT.into(),
             tab_width: 4,
@@ -144,6 +144,10 @@ impl Settings {
                     if s.lsp.get(lang).is_some_and(|c| c == cmd) {
                         s.lsp.remove(lang);
                     }
+                }
+                // The old default dark scheme follows the new one.
+                if s.editor_scheme_dark == "Adwaita-dark" {
+                    s.editor_scheme_dark = "fern-dark".into();
                 }
                 // The old default font follows the new one.
                 for f in [&mut s.font, &mut s.terminal_font] {

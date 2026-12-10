@@ -140,6 +140,7 @@ fn main() -> glib::ExitCode {
         .build();
     app.connect_startup(|_| {
         sourceview5::init();
+        install_schemes();
         install_icons();
         gtk::Window::set_default_icon_name(APP_ID);
     });
@@ -167,6 +168,18 @@ fn main() -> glib::ExitCode {
         WORKBENCH.with_borrow_mut(|w| w.take());
     });
     app.run()
+}
+
+/// Puts the bundled editor color schemes where GtkSourceView finds them.
+fn install_schemes() {
+    let dir = glib::user_cache_dir().join("fern").join("styles");
+    let path = dir.join("fern-dark.xml");
+    let xml = include_str!("../data/styles/fern-dark.xml");
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(xml) {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(&path, xml);
+    }
+    sourceview5::StyleSchemeManager::default().prepend_search_path(&dir.to_string_lossy());
 }
 
 /// Puts the bundled icons where the icon theme can find (and recolor) them.
