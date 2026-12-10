@@ -701,15 +701,20 @@ impl ScmPanel {
         let hbox = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         hbox.set_margin_start(6);
         hbox.append(&gtk::Image::from_gicon(&crate::explorer::icon_for(p)));
-        let n = gtk::Label::builder().label(&name).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::Middle).tooltip_text(&c.path).build();
-        if c.status == 'D' {
-            n.add_css_class("fern-strike");
-        }
-        hbox.append(&n);
-        let d = gtk::Label::builder().label(&dir).xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::Start).build();
-        d.add_css_class("dim-label");
-        d.add_css_class("caption");
-        hbox.append(&d);
+        // One line, name first: the folder after it is what gets cut.
+        let esc = |t: &str| glib::markup_escape_text(t).to_string();
+        let shown = if c.status == 'D' { format!("<s>{}</s>", esc(&name)) } else { esc(&name) };
+        let text = gtk::Label::builder()
+            .label(format!("{shown}  <span size=\"smaller\" alpha=\"55%\">{}</span>", esc(&dir)))
+            .use_markup(true)
+            .xalign(0.0)
+            .hexpand(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .build();
+        hbox.append(&text);
+        // Row actions show on hover, over the end of the line, as in VS Code.
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        actions.set_visible(false);
 
         let root = self.status.borrow().as_ref().map(|s| s.root.clone()).or_else(|| self.workspace.borrow().clone()).unwrap_or_default();
         let abs = root.join(&c.path);
@@ -742,8 +747,9 @@ impl ScmPanel {
                     _ => {}
                 }
             });
-            hbox.append(&b);
+            actions.append(&b);
         }
+        hbox.append(&actions);
         let letter = gtk::Label::new(Some(&c.status.to_string()));
         letter.add_css_class(status_color(c.status));
         letter.add_css_class("fern-git-letter");
@@ -757,7 +763,14 @@ impl ScmPanel {
             _ => "Changed",
         }));
         hbox.append(&letter);
-        gtk::ListBoxRow::builder().child(&hbox).tooltip_text(&c.path).build()
+        let row = gtk::ListBoxRow::builder().child(&hbox).tooltip_text(&c.path).build();
+        let hover = gtk::EventControllerMotion::new();
+        let a = actions.clone();
+        hover.connect_enter(move |_, _, _| a.set_visible(true));
+        let a = actions.clone();
+        hover.connect_leave(move |_| a.set_visible(false));
+        row.add_controller(hover);
+        row
     }
 
     fn root(&self) -> Option<PathBuf> {
