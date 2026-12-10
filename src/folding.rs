@@ -54,8 +54,12 @@ pub struct Folding {
 
 impl Folding {
     pub fn new(buffer: &sourceview5::Buffer, view: &FernView) -> Rc<Folding> {
-        let tag = gtk::TextTag::builder().name("fern-fold").invisible(true).build();
-        buffer.tag_table().add(&tag);
+        // One tag per buffer, shared by the views of a split.
+        let tag = buffer.tag_table().lookup("fern-fold").unwrap_or_else(|| {
+            let t = gtk::TextTag::builder().name("fern-fold").invisible(true).build();
+            buffer.tag_table().add(&t);
+            t
+        });
         let f = Rc::new(Folding {
             buffer: buffer.clone(),
             view: view.clone(),

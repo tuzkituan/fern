@@ -97,6 +97,10 @@ pub struct State {
     pub on_open: RefCell<Option<Rc<dyn Fn(&Path)>>>,
     /// Applies a chosen code action (edit and/or command).
     pub on_code_action: RefCell<Option<Rc<dyn Fn(Value)>>>,
+    /// Symbols arrived (the Outline refreshes).
+    pub on_symbols: RefCell<Option<Rc<dyn Fn()>>>,
+    /// The caret settled somewhere new (the Outline follows it).
+    pub on_caret: RefCell<Option<Rc<dyn Fn()>>>,
     pub crumbs: gtk::Box,
     crumbs_key: RefCell<String>,
     pub sticky: gtk::Box,
@@ -138,6 +142,8 @@ impl State {
             root_dir: RefCell::default(),
             on_open: RefCell::default(),
             on_code_action: RefCell::default(),
+            on_symbols: RefCell::default(),
+            on_caret: RefCell::default(),
             crumbs,
             crumbs_key: RefCell::default(),
             sticky,
@@ -193,6 +199,10 @@ pub fn install(e: &Rc<Editor>, vadj: &gtk::Adjustment) {
             e.intel.caret_timer.take();
             update_crumbs(&e);
             update_bulb(&e);
+            let cb = e.intel.on_caret.borrow().clone();
+            if let Some(cb) = cb {
+                cb();
+            }
         });
         e.intel.caret_timer.replace(Some(id));
     });
@@ -279,14 +289,21 @@ pub fn update_symbols(e: &Rc<Editor>) {
     glib::spawn_future_local(async move {
         let reply = client.request("textDocument/documentSymbol", json!({"textDocument": {"uri": uri}})).await;
         let Some(e) = w.upgrade() else { return };
+        // While a server is still loading it answers empty or with an error;
+        // ask again for a while. (An empty file just costs a few requests.)
+        let empty = reply.as_ref().is_ok_and(|v| v.as_array().is_none_or(|a| a.is_empty()));
         match reply {
-            Ok(v) => {
+            Ok(v) if !empty || e.intel.retries.get() >= 30 => {
                 e.intel.retries.set(0);
                 e.intel.symbols.replace(parse_symbols(&v));
                 update_crumbs(&e);
+                let cb = e.intel.on_symbols.borrow().clone();
+                if let Some(cb) = cb {
+                    cb();
+                }
             }
             // Servers answer "content modified" while indexing: try again.
-            Err(_) if e.intel.retries.get() < 30 => {
+            _ if e.intel.retries.get() < 30 => {
                 e.intel.retries.set(e.intel.retries.get() + 1);
                 let w = Rc::downgrade(&e);
                 glib::timeout_add_local_once(Duration::from_millis(2000), move || {
@@ -295,7 +312,7 @@ pub fn update_symbols(e: &Rc<Editor>) {
                     }
                 });
             }
-            Err(_) => {}
+            _ => {}
         }
     });
 }

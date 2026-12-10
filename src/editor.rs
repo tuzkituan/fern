@@ -1,18 +1,19 @@
 //! One editor tab: a source view with minimap, find/replace bar, file state
 //! and its link to a language server.
 
-use crate::editing::{AutoClose, BracketColors};
+use crate::document::Document;
+use crate::editing::AutoClose;
 use crate::folding::Folding;
-use crate::lsp::{Diag, client::Client, providers, uri_for};
+use crate::lsp::providers;
 use crate::multicursor;
 use crate::settings::Settings;
 use crate::view::FernView;
 use adw::prelude::*;
-use gtk::{glib, pango};
+use gtk::glib;
 use serde_json::json;
 use sourceview5::prelude::*;
 use std::cell::{Cell, RefCell};
-use std::path::{Path, PathBuf};
+
 use std::rc::Rc;
 
 pub struct FindBar {
@@ -25,37 +26,41 @@ pub struct FindBar {
     pub context: sourceview5::SearchContext,
 }
 
+/// One view of a document: what an editor tab shows. Several views can
+/// share a document (split editors); `Deref` reaches the document's state.
 pub struct Editor {
+    pub doc: Rc<Document>,
     pub root: gtk::Box,
     pub view: FernView,
-    pub buffer: sourceview5::Buffer,
     map: sourceview5::Map,
-    pub path: RefCell<Option<PathBuf>>,
-    pub untitled: u32,
-    crlf: Cell<bool>,
-    version: Cell<i32>,
-    lsp: RefCell<Option<(Rc<Client>, String)>>,
-    change_timer: RefCell<Option<glib::SourceId>>,
-    /// Ranged edits not yet sent to an incremental-sync server.
-    pending: RefCell<Vec<serde_json::Value>>,
     change_gutter: crate::diff::ChangeGutter,
-    git_base: RefCell<Option<String>>,
-    git_timer: RefCell<Option<glib::SourceId>>,
-    diagnostics: RefCell<Vec<Diag>>,
     pub find: FindBar,
     pub folding: Rc<Folding>,
     auto_close: AutoClose,
     auto_close_on: Cell<bool>,
-    brackets: Rc<BracketColors>,
-    brackets_on: Cell<bool>,
     fold_timer: RefCell<Option<glib::SourceId>>,
     pub intel: crate::intel::State,
 }
 
+impl std::ops::Deref for Editor {
+    type Target = Document;
+    fn deref(&self) -> &Document {
+        &self.doc
+    }
+}
+
 impl Editor {
     pub fn new(settings: &Settings, untitled: u32) -> Rc<Editor> {
-        let buffer = sourceview5::Buffer::new(None);
-        buffer.set_highlight_matching_brackets(true);
+        Editor::with_doc(settings, Document::new(untitled))
+    }
+
+    /// Another view of this editor's document, for a split.
+    pub fn split(&self, settings: &Settings) -> Rc<Editor> {
+        Editor::with_doc(settings, self.doc.clone())
+    }
+
+    pub fn with_doc(settings: &Settings, doc: Rc<Document>) -> Rc<Editor> {
+        let buffer = doc.buffer.clone();
         let view = FernView::with_buffer(&buffer);
         view.set_show_line_numbers(true);
         view.set_auto_indent(true);
@@ -92,44 +97,19 @@ impl Editor {
         root.append(&intel.crumbs);
         root.append(&overlay);
 
-        for (name, underline, color) in [
-            ("diag-error", pango::Underline::Error, "#e01b24"),
-            ("diag-warning", pango::Underline::Error, "#e5a50a"),
-            ("diag-info", pango::Underline::Single, "#3584e4"),
-        ] {
-            let tag = gtk::TextTag::builder()
-                .name(name)
-                .underline(underline)
-                .underline_rgba(&gtk::gdk::RGBA::parse(color).unwrap())
-                .build();
-            buffer.tag_table().add(&tag);
-        }
 
         let folding = Folding::new(&buffer, &view);
-        let brackets = Rc::new(BracketColors::new(&buffer));
         let vadj = scrolled.vadjustment();
         let editor = Rc::new(Editor {
+            doc,
             root,
             view,
-            buffer,
             map,
-            path: RefCell::default(),
-            untitled,
-            crlf: Cell::new(false),
-            version: Cell::new(0),
-            lsp: RefCell::default(),
-            change_timer: RefCell::default(),
-            pending: RefCell::default(),
             change_gutter: crate::diff::ChangeGutter::new(),
-            git_base: RefCell::default(),
-            git_timer: RefCell::default(),
-            diagnostics: RefCell::default(),
             find,
             folding,
             auto_close: AutoClose::default(),
             auto_close_on: Cell::new(true),
-            brackets,
-            brackets_on: Cell::new(true),
             fold_timer: RefCell::default(),
             intel,
         });
@@ -145,28 +125,20 @@ impl Editor {
 
         sourceview5::prelude::ViewExt::gutter(&editor.view, gtk::TextWindowType::Left)
             .insert(&editor.change_gutter, 100);
+        editor.doc.add_gutter(&editor.change_gutter);
 
-        // Record edits as ranges before the buffer applies them, so an
-        // incremental server gets only what changed.
+        // Typing in this view (not another view of the same file) may ask
+        // for signature help.
         let weak = Rc::downgrade(&editor);
-        editor.buffer.connect_insert_text(move |_, iter, text| {
-            if let Some(e) = weak.upgrade() {
-                e.record_edit(iter, iter, text);
-                crate::intel::typed(&e, text);
-            }
+        editor.buffer.connect_insert_text(move |_, _, text| {
+            if let Some(e) = weak.upgrade()
+                && e.view.has_focus() {
+                    crate::intel::typed(&e, text);
+                }
         });
-        let weak = Rc::downgrade(&editor);
-        editor.buffer.connect_delete_range(move |_, start, end| {
-            if let Some(e) = weak.upgrade() {
-                e.record_edit(start, end, "");
-            }
-        });
-
         let weak = Rc::downgrade(&editor);
         editor.buffer.connect_changed(move |_| {
             if let Some(e) = weak.upgrade() {
-                e.schedule_change();
-                e.schedule_git();
                 e.schedule_structure();
             }
         });
@@ -320,71 +292,13 @@ impl Editor {
         self.brackets.set_dark(dark);
     }
 
-    pub fn title(&self) -> String {
-        match &*self.path.borrow() {
-            Some(p) => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-            None => format!("Untitled-{}", self.untitled),
-        }
-    }
 
-    pub fn is_dirty(&self) -> bool {
-        self.buffer.is_modified()
-    }
 
-    pub fn load(&self, path: &Path) -> Result<(), String> {
-        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-        if bytes.iter().take(8192).any(|&b| b == 0) {
-            return Err("This looks like a binary file".into());
-        }
-        let text = String::from_utf8_lossy(&bytes);
-        self.crlf.set(text.contains("\r\n"));
-        let text = if self.crlf.get() { text.replace("\r\n", "\n") } else { text.into_owned() };
-        self.buffer.begin_irreversible_action();
-        self.buffer.set_text(&text);
-        self.buffer.end_irreversible_action();
-        self.buffer.place_cursor(&self.buffer.start_iter());
-        self.buffer.set_modified(false);
-        self.set_path(path);
-        Ok(())
-    }
 
-    pub fn set_path(&self, path: &Path) {
-        self.path.replace(Some(path.to_path_buf()));
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-        let start = self.buffer.start_iter();
-        let mut end = start;
-        end.forward_chars(4096);
-        let head = self.buffer.text(&start, &end, false);
-        let (ctype, _) = gtk::gio::content_type_guess(name.as_deref(), head.as_bytes());
-        let lang = sourceview5::LanguageManager::default().guess_language(name.as_deref(), Some(&ctype));
-        self.buffer.set_language(lang.as_ref());
-    }
 
-    pub fn save(&self) -> Result<(), String> {
-        let path = self.path.borrow().clone().ok_or("no path")?;
-        let (start, end) = self.buffer.bounds();
-        let text = self.buffer.text(&start, &end, true);
-        let data = if self.crlf.get() { text.replace('\n', "\r\n") } else { text.to_string() };
-        std::fs::write(&path, data).map_err(|e| e.to_string())?;
-        self.buffer.set_modified(false);
-        if let Some((client, uri)) = self.lsp_link() {
-            self.flush_changes();
-            client.notify("textDocument/didSave", json!({"textDocument": {"uri": uri}}));
-        }
-        Ok(())
-    }
 
-    pub fn language_name(&self) -> String {
-        self.buffer.language().map(|l| l.name().to_string()).unwrap_or_else(|| "Plain Text".into())
-    }
 
-    pub fn source_language_id(&self) -> Option<String> {
-        self.buffer.language().map(|l| l.id().to_string())
-    }
 
-    pub fn is_crlf(&self) -> bool {
-        self.crlf.get()
-    }
 
     pub fn cursor(&self) -> (i32, i32) {
         let iter = self.buffer.iter_at_mark(&self.buffer.get_insert());
@@ -769,199 +683,19 @@ impl Editor {
         self.find_from(if forward { &e } else { &s }, forward);
     }
 
-    /// Applies LSP TextEdits (last first, so earlier ranges stay valid).
-    pub fn apply_edits(&self, edits: &serde_json::Value, utf8: bool) {
-        let Some(list) = edits.as_array() else { return };
-        let mut edits: Vec<([u32; 4], String)> = list
-            .iter()
-            .map(|e| (crate::lsp::parse_range(&e["range"]), e["newText"].as_str().unwrap_or("").to_string()))
-            .collect();
-        edits.sort_by(|a, b| (b.0[0], b.0[1]).cmp(&(a.0[0], a.0[1])));
-        let (line, col) = self.cursor();
-        self.buffer.begin_user_action();
-        for (r, text) in edits {
-            let (mut s, mut e) = providers::range_iters(self.buffer.upcast_ref(), r, utf8);
-            self.buffer.delete(&mut s, &mut e);
-            self.buffer.insert(&mut s, &text);
-        }
-        self.buffer.end_user_action();
-        self.place(line.min(self.buffer.line_count() - 1), col);
-    }
 
-    pub fn diagnostics(&self) -> Vec<Diag> {
-        self.diagnostics.borrow().clone()
-    }
 
-    // ---- language server ----
 
-    pub fn lsp_link(&self) -> Option<(Rc<Client>, String)> {
-        self.lsp.borrow().clone()
-    }
 
-    pub fn attach_lsp(&self, client: Rc<Client>, language_id: &str) {
-        self.detach_lsp();
-        let Some(path) = self.path.borrow().clone() else { return };
-        let uri = uri_for(&path);
-        let (start, end) = self.buffer.bounds();
-        self.version.set(1);
-        client.notify(
-            "textDocument/didOpen",
-            json!({"textDocument": {
-                "uri": uri, "languageId": language_id, "version": 1,
-                "text": self.buffer.text(&start, &end, true).as_str()
-            }}),
-        );
-        self.pending.borrow_mut().clear();
-        self.lsp.replace(Some((client, uri)));
-    }
 
-    fn record_edit(&self, start: &gtk::TextIter, end: &gtk::TextIter, text: &str) {
-        let lsp = self.lsp.borrow();
-        let Some((client, _)) = lsp.as_ref() else { return };
-        if !client.incremental() {
-            return;
-        }
-        let utf8 = client.utf8.get();
-        self.pending.borrow_mut().push(json!({
-            "range": {"start": crate::lsp::iter_to_pos(start, utf8), "end": crate::lsp::iter_to_pos(end, utf8)},
-            "text": text,
-        }));
-    }
 
-    pub fn detach_lsp(&self) {
-        if let Some(id) = self.change_timer.take() {
-            id.remove();
-        }
-        if let Some((client, uri)) = self.lsp.take() {
-            client.notify("textDocument/didClose", json!({"textDocument": {"uri": uri}}));
-        }
-    }
 
-    // ---- git change markers ----
 
-    /// Sets the committed text to compare against (None: not tracked).
-    pub fn set_git_base(&self, base: Option<String>) {
-        self.git_base.replace(base);
-        self.update_git_markers();
-    }
 
-    fn schedule_git(self: &Rc<Self>) {
-        if self.git_base.borrow().is_none() {
-            return;
-        }
-        if let Some(id) = self.git_timer.take() {
-            id.remove();
-        }
-        let weak = Rc::downgrade(self);
-        let id = glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
-            if let Some(e) = weak.upgrade() {
-                e.git_timer.take();
-                e.update_git_markers();
-            }
-        });
-        self.git_timer.replace(Some(id));
-    }
 
-    fn update_git_markers(&self) {
-        let lines = match &*self.git_base.borrow() {
-            // Diffing multi-megabyte files on every pause costs more than the bars are worth.
-            Some(_) if self.buffer.char_count() > 2_000_000 => Default::default(),
-            Some(base) => {
-                let (start, end) = self.buffer.bounds();
-                let mut text = self.buffer.text(&start, &end, true).to_string();
-                // Compare like git does: the buffer has no trailing newline marker.
-                if base.ends_with('\n') && !text.ends_with('\n') {
-                    text.push('\n');
-                }
-                let base = if self.crlf.get() { base.replace("\r\n", "\n") } else { base.clone() };
-                crate::diff::markers(&base, &text)
-            }
-            None => Default::default(),
-        };
-        self.change_gutter.set_lines(lines);
-    }
 
-    fn schedule_change(self: &Rc<Self>) {
-        if self.lsp.borrow().is_none() {
-            return;
-        }
-        if let Some(id) = self.change_timer.take() {
-            id.remove();
-        }
-        let weak = Rc::downgrade(self);
-        let id = glib::timeout_add_local_once(std::time::Duration::from_millis(200), move || {
-            if let Some(e) = weak.upgrade() {
-                e.change_timer.take();
-                e.send_change();
-            }
-        });
-        self.change_timer.replace(Some(id));
-    }
 
-    /// Sends pending edits to the server now, so a request sees current text.
-    pub fn flush_changes(&self) {
-        if let Some(id) = self.change_timer.take() {
-            id.remove();
-            self.send_change();
-        }
-    }
 
-    fn send_change(&self) {
-        let Some((client, uri)) = self.lsp_link() else { return };
-        let v = self.version.get() + 1;
-        self.version.set(v);
-        let changes = if client.incremental() {
-            self.pending.take()
-        } else {
-            let (start, end) = self.buffer.bounds();
-            vec![json!({"text": self.buffer.text(&start, &end, true).as_str()})]
-        };
-        if changes.is_empty() {
-            return;
-        }
-        client.notify(
-            "textDocument/didChange",
-            json!({"textDocument": {"uri": uri, "version": v}, "contentChanges": changes}),
-        );
-    }
-
-    pub fn set_diagnostics(&self, diags: Vec<Diag>) {
-        let (start, end) = self.buffer.bounds();
-        for tag in ["diag-error", "diag-warning", "diag-info"] {
-            self.buffer.remove_tag_by_name(tag, &start, &end);
-        }
-        for d in &diags {
-            let (mut s, mut e) = providers::range_iters(self.buffer.upcast_ref(), d.range, d.utf8);
-            if s == e {
-                if !e.ends_line() {
-                    e.forward_char();
-                } else {
-                    s.backward_char();
-                }
-            }
-            let tag = match d.severity {
-                1 => "diag-error",
-                2 => "diag-warning",
-                _ => "diag-info",
-            };
-            self.buffer.apply_tag_by_name(tag, &s, &e);
-        }
-        self.diagnostics.replace(diags);
-    }
-
-    pub fn diagnostics_at(&self, iter: &gtk::TextIter) -> Vec<(u8, String)> {
-        let line = iter.line() as u32;
-        self.diagnostics
-            .borrow()
-            .iter()
-            .filter(|d| d.range[0] <= line && line <= d.range[2])
-            .filter(|d| {
-                let (s, e) = providers::range_iters(self.buffer.upcast_ref(), d.range, d.utf8);
-                (s.offset()..=e.offset().max(s.offset() + 1)).contains(&iter.offset())
-            })
-            .map(|d| (d.severity, d.message.clone()))
-            .collect()
-    }
 }
 
 impl FindBar {

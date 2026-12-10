@@ -29,6 +29,8 @@ pub struct Settings {
     pub indent_guides: bool,
     pub sticky_scroll: bool,
     pub inlay_hints: bool,
+    /// Single-click opens a tab that the next single-click replaces.
+    pub preview_tabs: bool,
 
     // Files
     /// "off", "after_delay" or "focus_change".
@@ -81,6 +83,7 @@ impl Default for Settings {
             indent_guides: true,
             sticky_scroll: true,
             inlay_hints: true,
+            preview_tabs: true,
             auto_save: "off".into(),
             auto_save_delay_ms: 1000,
             format_on_save: false,

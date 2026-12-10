@@ -14,7 +14,8 @@ pub struct Explorer {
     list: gtk::ListView,
     root: Rc<RefCell<Option<PathBuf>>>,
     tree: RefCell<Option<gtk::TreeListModel>>,
-    pub on_open: RefCell<Option<Box<dyn Fn(PathBuf)>>>,
+    /// Opens a file; `true` when it should stay open (double-click), not preview.
+    pub on_open: RefCell<Option<Box<dyn Fn(PathBuf, bool)>>>,
     /// Called after files are created, renamed or deleted.
     pub on_changed: RefCell<Option<Box<dyn Fn()>>>,
     exclude: Rc<RefCell<Vec<String>>>,
@@ -148,7 +149,7 @@ impl Explorer {
             if path.is_dir() {
                 row.set_expanded(!row.is_expanded());
             } else if let Some(cb) = &*e.on_open.borrow() {
-                cb(path);
+                cb(path, false);
             }
         });
         explorer
@@ -182,6 +183,22 @@ impl Explorer {
                 }
             });
             expander.add_controller(click);
+
+            // Double-click keeps the file open instead of previewing it.
+            let dbl = gtk::GestureClick::new();
+            let item_weak = item.downgrade();
+            let w = weak.clone();
+            dbl.connect_pressed(move |_, n, _, _| {
+                if n != 2 {
+                    return;
+                }
+                let (Some(e), Some(item)) = (w.upgrade(), item_weak.upgrade()) else { return };
+                if let Some(path) = row_path(item.item()).filter(|p| p.is_file())
+                    && let Some(cb) = &*e.on_open.borrow() {
+                        cb(path, true);
+                    }
+            });
+            expander.add_controller(dbl);
 
             // Drag a row to the editor area to open it, or onto a folder to move it.
             let drag = gtk::DragSource::new();
@@ -451,7 +468,7 @@ impl Explorer {
                             me.changed();
                             if !folder
                                 && let Some(cb) = &*me.on_open.borrow() {
-                                    cb(target);
+                                    cb(target, true);
                                 }
                         }
                         Err(e) => toast(&me.widget, &e.to_string()),

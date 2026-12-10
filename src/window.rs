@@ -69,6 +69,15 @@ pub const COMMANDS: &[Command] = &[
     Command { title: "Go to Symbol in Workspace", action: "workspace-symbols" },
     Command { title: "Quick Fix", action: "quick-fix" },
     Command { title: "Trigger Parameter Hints", action: "signature-help" },
+    Command { title: "View: Split Editor", action: "split-editor" },
+    Command { title: "Markdown: Open Preview", action: "markdown-preview" },
+    Command { title: "Markdown: Open Preview to the Side", action: "markdown-preview-side" },
+    Command { title: "View: Toggle Zen Mode", action: "zen-mode" },
+    Command { title: "View: Focus First Editor Group", action: "focus-group-1" },
+    Command { title: "View: Focus Second Editor Group", action: "focus-group-2" },
+    Command { title: "View: Focus Third Editor Group", action: "focus-group-3" },
+    Command { title: "View: Move Editor into Next Group", action: "move-editor-right" },
+    Command { title: "View: Move Editor into Previous Group", action: "move-editor-left" },
     Command { title: "Fold", action: "fold" },
     Command { title: "Unfold", action: "unfold" },
     Command { title: "Fold All", action: "fold-all" },
@@ -137,6 +146,16 @@ const CSS: &str = "
 .fern-bulb { min-height: 20px; min-width: 20px; padding: 0; font-size: 0.8em; }
 popover.fern-peek.error > contents { border-top: 2px solid #e01b24; }
 popover.fern-peek.warning > contents { border-top: 2px solid #e5a50a; }
+.fern-group-active .fern-tabbar { box-shadow: inset 0 2px 0 alpha(var(--accent-bg-color), 0.7); }
+.fern-section { border-top: 1px solid var(--fern-line); }
+.fern-section-header { border-radius: 0; padding: 2px 6px; min-height: 22px; }
+.fern-section-header label { font-size: 0.8em; }
+.fern-mini { min-height: 18px; min-width: 18px; padding: 0; }
+.fern-sym-fn { color: #b180d7; }
+.fern-sym-type { color: #ee9d28; }
+.fern-sym-field { color: #75beff; }
+.fern-sym-other { opacity: 0.7; }
+.fern-markdown { font-size: 1.05em; }
 .fern-count { background-color: alpha(currentColor, 0.15); border-radius: 99px; font-size: 0.8em; min-width: 18px; padding: 0 4px; }
 .fern-row-button { min-width: 24px; min-height: 24px; padding: 0; }
 .fern-git-letter { font-weight: bold; font-size: 0.85em; min-width: 14px; margin-right: 6px; }
@@ -179,11 +198,25 @@ struct StatusBar {
 pub struct Workbench {
     pub window: adw::ApplicationWindow,
     title: adw::WindowTitle,
-    tabs: adw::TabView,
+    /// The active editor group's tabs.
+    tabs: RefCell<adw::TabView>,
+    /// Editor groups, left to right: tabs and the box holding tab bar and tabs.
+    groups: RefCell<Vec<(adw::TabView, gtk::Box)>>,
+    groups_host: adw::Bin,
     editor_stack: gtk::Stack,
     editors: RefCell<Vec<Rc<Editor>>>,
     sidebar: gtk::Box,
     sidebar_stack: gtk::Stack,
+    sections: Rc<crate::outline::Sections>,
+    previews: RefCell<Vec<Rc<crate::markdown::Preview>>>,
+    toolbar: adw::ToolbarView,
+    activity_bar: gtk::Box,
+    /// Zen mode: what to restore (sidebar shown, panel shown).
+    zen: RefCell<Option<(bool, bool)>>,
+    last_escape: Cell<i64>,
+    /// The preview tab, replaced by the next single-click open.
+    preview: RefCell<Option<std::rc::Weak<Editor>>>,
+    open_pending: Cell<bool>,
     activity: Vec<(String, gtk::Button)>,
     explorer: Rc<Explorer>,
     search: Rc<SearchPanel>,
@@ -304,7 +337,8 @@ impl Workbench {
         let search = SearchPanel::new();
         let scm = ScmPanel::new();
         let sidebar_stack = gtk::Stack::new();
-        sidebar_stack.add_named(&explorer.widget, Some("explorer"));
+        let sections = crate::outline::Sections::new(explorer.widget.upcast_ref());
+        sidebar_stack.add_named(&sections.widget, Some("explorer"));
         sidebar_stack.add_named(&search.widget, Some("search"));
         sidebar_stack.add_named(&scm.widget, Some("scm"));
         let sidebar = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -339,13 +373,8 @@ impl Workbench {
         activity_bar.append(&settings_button);
 
         // ---- editors ----
-        let tabs = adw::TabView::new();
-        tabs.set_vexpand(true);
-        let tab_bar = adw::TabBar::builder().view(&tabs).autohide(false).expand_tabs(false).build();
-        tab_bar.add_css_class("fern-tabbar");
-        let editors_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        editors_box.append(&tab_bar);
-        editors_box.append(&tabs);
+        let (tabs, group_box) = make_group();
+        let groups_host = adw::Bin::builder().child(&group_box).build();
         // VS Code style start page: commands on the left, keys on the right.
         let hints = gtk::Grid::builder().column_spacing(16).row_spacing(8).halign(gtk::Align::Center).build();
         for (i, (label, action)) in [
@@ -373,7 +402,7 @@ impl Workbench {
             .build();
         let editor_stack = gtk::Stack::new();
         editor_stack.add_named(&empty, Some("empty"));
-        editor_stack.add_named(&editors_box, Some("tabs"));
+        editor_stack.add_named(&groups_host, Some("tabs"));
         // Files dropped on the editor area (from Files, or dragged from the
         // explorer) open; a folder opens as the workspace. Capture phase, so
         // this wins over the text view inserting the path as text.
@@ -513,11 +542,21 @@ impl Workbench {
         let wb = Rc::new(Workbench {
             window,
             title,
-            tabs,
+            tabs: RefCell::new(tabs.clone()),
+            groups: RefCell::new(vec![(tabs, group_box)]),
+            groups_host,
             editor_stack,
             editors: RefCell::default(),
             sidebar,
             sidebar_stack,
+            sections,
+            previews: RefCell::default(),
+            toolbar: toolbar.clone(),
+            activity_bar: activity_bar.clone(),
+            zen: RefCell::default(),
+            last_escape: Cell::new(0),
+            preview: RefCell::default(),
+            open_pending: Cell::new(false),
             activity,
             explorer,
             search,
@@ -681,6 +720,23 @@ impl Workbench {
     }
 
     fn setup_actions(self: &Rc<Self>, _app: &adw::Application) {
+        // Zen mode: Escape twice in quick succession leaves it.
+        let esc = gtk::EventControllerKey::new();
+        esc.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let w = Rc::downgrade(self);
+        esc.connect_key_pressed(move |_, key, _, _| {
+            let Some(wb) = w.upgrade() else { return glib::Propagation::Proceed };
+            if key != gtk::gdk::Key::Escape || wb.zen.borrow().is_none() {
+                return glib::Propagation::Proceed;
+            }
+            let now = glib::monotonic_time();
+            if now - wb.last_escape.replace(now) < 600_000 {
+                wb.toggle_zen();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        self.window.add_controller(esc);
         let mut names: Vec<&str> = COMMANDS.iter().map(|c| c.action).collect();
         names.extend(keymap::BINDINGS.iter().map(|b| b.action));
         names.sort();
@@ -803,8 +859,8 @@ impl Workbench {
             }
         }
         if let Some(n) = name.strip_prefix("tab-").and_then(|n| n.parse::<i32>().ok()) {
-            if n <= self.tabs.n_pages() {
-                self.tabs.set_selected_page(&self.tabs.nth_page(n - 1));
+            if n <= self.tabs().n_pages() {
+                { let t = self.tabs(); t.set_selected_page(&t.nth_page(n - 1)) };
             }
             return true;
         }
@@ -832,8 +888,8 @@ impl Workbench {
                 }
             }
             "close-tab" => {
-                if let Some(page) = self.tabs.selected_page() {
-                    self.tabs.close_page(&page);
+                if let Some(page) = self.tabs().selected_page() {
+                    self.tabs().close_page(&page);
                 }
             }
             "find" | "replace" => {
@@ -848,6 +904,15 @@ impl Workbench {
             "peek-definition" => self.peek_definition(),
             "find-references" => self.find_references(),
             "workspace-symbols" => self.workspace_symbols(),
+            "split-editor" => self.split_editor(),
+            "markdown-preview" => self.markdown_preview(false),
+            "markdown-preview-side" => self.markdown_preview(true),
+            "zen-mode" => self.toggle_zen(),
+            "focus-group-1" => self.focus_group(0),
+            "focus-group-2" => self.focus_group(1),
+            "focus-group-3" => self.focus_group(2),
+            "move-editor-right" => self.move_editor(true),
+            "move-editor-left" => self.move_editor(false),
             "goto-symbol" => self.goto_symbol(),
             "next-problem" => self.step_problem(true),
             "prev-problem" => self.step_problem(false),
@@ -930,10 +995,10 @@ impl Workbench {
             "zoom-out" => self.set_zoom(self.zoom.get() - 1),
             "zoom-reset" => self.set_zoom(0),
             "next-tab" => {
-                self.tabs.select_next_page();
+                self.tabs().select_next_page();
             }
             "prev-tab" => {
-                self.tabs.select_previous_page();
+                self.tabs().select_previous_page();
             }
             "settings" => self.open_settings(false),
             "refresh" => {
@@ -986,9 +1051,9 @@ impl Workbench {
         }
 
         let w = Rc::downgrade(self);
-        *self.explorer.on_open.borrow_mut() = Some(Box::new(move |path| {
+        *self.explorer.on_open.borrow_mut() = Some(Box::new(move |path, keep| {
             if let Some(wb) = w.upgrade() {
-                wb.open_file(&path);
+                wb.open_from_explorer(&path, keep);
             }
         }));
         let w = Rc::downgrade(self);
@@ -1087,48 +1152,8 @@ impl Workbench {
             }
         }));
 
-        let w = Rc::downgrade(self);
-        self.tabs.connect_selected_page_notify(move |_| {
-            if let Some(wb) = w.upgrade() {
-                if wb.settings.borrow().auto_save == "focus_change" {
-                    wb.save_all_quietly();
-                }
-                wb.update_status();
-            }
-        });
-        let w = Rc::downgrade(self);
-        self.tabs.connect_n_pages_notify(move |tabs| {
-            if let Some(wb) = w.upgrade() {
-                wb.editor_stack.set_visible_child_name(if tabs.n_pages() == 0 { "empty" } else { "tabs" });
-                wb.update_status();
-            }
-        });
-        let w = Rc::downgrade(self);
-        self.tabs.connect_close_page(move |tabs, page| {
-            let Some(wb) = w.upgrade() else { return glib::Propagation::Proceed };
-            wb.confirm_close(tabs, page);
-            glib::Propagation::Stop
-        });
-        let w = Rc::downgrade(self);
-        self.tabs.connect_page_detached(move |_, page, _| {
-            let Some(wb) = w.upgrade() else { return };
-            let child = page.child();
-            wb.diffs.borrow_mut().retain(|d| d.root.upcast_ref::<gtk::Widget>() != &child);
-            let is_settings = wb.settings_page.borrow().as_ref().is_some_and(|p| p.root.upcast_ref::<gtk::Widget>() == &child);
-            if is_settings {
-                wb.settings_page.take();
-            }
-            let mut editors = wb.editors.borrow_mut();
-            if let Some(i) = editors.iter().position(|e| e.root.upcast_ref::<gtk::Widget>() == &child) {
-                let e = editors.remove(i);
-                e.detach_lsp();
-                if let Some(p) = e.path.borrow().clone() {
-                    let mut closed = wb.closed.borrow_mut();
-                    closed.retain(|c| c != &p);
-                    closed.push(p);
-                }
-            }
-        });
+        let (first, first_box) = self.groups.borrow()[0].clone();
+        self.wire_group(&first, &first_box);
 
         let w = Rc::downgrade(self);
         self.terminals.view.connect_n_pages_notify(move |v| {
@@ -1271,14 +1296,14 @@ impl Workbench {
                         }
                     },
                 );
-                let tab = self.tabs.append(&p.root);
+                let tab = self.tabs().append(&p.root);
                 tab.set_title("Settings");
                 tab.set_icon(Some(&gio::ThemedIcon::new("emblem-system-symbolic")));
                 self.settings_page.replace(Some(p.clone()));
                 p
             }
         };
-        self.tabs.set_selected_page(&self.tabs.page(&page.root));
+        self.select_widget(&page.root);
         if shortcuts {
             page.show_shortcuts();
         } else {
@@ -1335,18 +1360,529 @@ impl Workbench {
 
     // ---- editors ----
 
+    fn tabs(&self) -> adw::TabView {
+        self.tabs.borrow().clone()
+    }
+
+    /// Connects an editor group's tab signals.
+    fn wire_group(self: &Rc<Self>, tabs: &adw::TabView, group_box: &gtk::Box) {
+        let w = Rc::downgrade(self);
+        tabs.connect_selected_page_notify(move |t| {
+            if let Some(wb) = w.upgrade() {
+                if t.selected_page().is_some() {
+                    wb.set_active_group(t);
+                }
+                wb.schedule_open_editors();
+                wb.refresh_outline();
+                if wb.settings.borrow().auto_save == "focus_change" {
+                    wb.save_all_quietly();
+                }
+                wb.update_status();
+            }
+        });
+        let w = Rc::downgrade(self);
+        tabs.connect_n_pages_notify(move |t| {
+            if let Some(wb) = w.upgrade() {
+                wb.group_emptied(t);
+                wb.schedule_open_editors();
+                let total: i32 = wb.groups.borrow().iter().map(|(v, _)| v.n_pages()).sum();
+                wb.editor_stack.set_visible_child_name(if total == 0 { "empty" } else { "tabs" });
+                wb.update_status();
+            }
+        });
+        let w = Rc::downgrade(self);
+        tabs.connect_close_page(move |tabs, page| {
+            let Some(wb) = w.upgrade() else { return glib::Propagation::Proceed };
+            wb.confirm_close(tabs, page);
+            glib::Propagation::Stop
+        });
+        let w = Rc::downgrade(self);
+        tabs.connect_page_detached(move |_, page, _| {
+            let Some(wb) = w.upgrade() else { return };
+            let child = page.child();
+            // A tab dragged to another group is detached here and attached
+            // there; only clean up when it is gone from every group.
+            let w = Rc::downgrade(&wb);
+            glib::idle_add_local_once(move || {
+                if let Some(wb) = w.upgrade()
+                    && wb.group_of(&child).is_none() {
+                        wb.forget_tab(&child);
+                    }
+            });
+        });
+        // The preview marker keeps the tab open when clicked.
+        let w = Rc::downgrade(self);
+        tabs.connect_indicator_activated(move |_, page| {
+            let Some(wb) = w.upgrade() else { return };
+            let child = page.child();
+            let e = wb.editors.borrow().iter().find(|e| e.root.upcast_ref::<gtk::Widget>() == &child).cloned();
+            if let Some(e) = e {
+                wb.pin(&e);
+            }
+        });
+        // The group the user works in is the active one.
+        let focus = gtk::EventControllerFocus::new();
+        let w = Rc::downgrade(self);
+        let t = tabs.clone();
+        focus.connect_enter(move |_| {
+            if let Some(wb) = w.upgrade() {
+                wb.set_active_group(&t);
+            }
+        });
+        group_box.add_controller(focus);
+    }
+
+    fn set_active_group(self: &Rc<Self>, tabs: &adw::TabView) {
+        if *self.tabs.borrow() == *tabs {
+            return;
+        }
+        self.tabs.replace(tabs.clone());
+        let many = self.groups.borrow().len() > 1;
+        for (v, b) in self.groups.borrow().iter() {
+            if many && v == tabs {
+                b.add_css_class("fern-group-active");
+            } else {
+                b.remove_css_class("fern-group-active");
+            }
+        }
+        self.update_status();
+    }
+
+    /// The group showing `child`, if any.
+    fn group_of(&self, child: &impl IsA<gtk::Widget>) -> Option<adw::TabView> {
+        let child = child.as_ref();
+        self.groups
+            .borrow()
+            .iter()
+            .find(|(v, _)| (0..v.n_pages()).any(|i| &v.nth_page(i).child() == child))
+            .map(|(v, _)| v.clone())
+    }
+
+    /// Selects the tab showing `child`, in whichever group holds it.
+    fn select_widget(self: &Rc<Self>, child: &impl IsA<gtk::Widget>) {
+        if let Some(v) = self.group_of(child) {
+            self.set_active_group(&v);
+            v.set_selected_page(&v.page(child));
+        }
+    }
+
+    fn close_widget(&self, child: &impl IsA<gtk::Widget>) {
+        if let Some(v) = self.group_of(child) {
+            v.close_page(&v.page(child));
+        }
+    }
+
+    /// Cleans up after a closed tab.
+    fn forget_tab(&self, child: &gtk::Widget) {
+        self.previews.borrow_mut().retain(|p| p.root.upcast_ref::<gtk::Widget>() != child);
+        self.diffs.borrow_mut().retain(|d| d.root.upcast_ref::<gtk::Widget>() != child);
+        let is_settings = self.settings_page.borrow().as_ref().is_some_and(|p| p.root.upcast_ref::<gtk::Widget>() == child);
+        if is_settings {
+            self.settings_page.take();
+        }
+        let mut editors = self.editors.borrow_mut();
+        if let Some(i) = editors.iter().position(|e| e.root.upcast_ref::<gtk::Widget>() == child) {
+            let e = editors.remove(i);
+            // The language server keeps the file while another view shows it.
+            if !editors.iter().any(|o| Rc::ptr_eq(&o.doc, &e.doc)) {
+                e.detach_lsp();
+                if let Some(p) = e.path.borrow().clone() {
+                    let mut closed = self.closed.borrow_mut();
+                    closed.retain(|c| c != &p);
+                    closed.push(p);
+                }
+            }
+        }
+    }
+
+    /// An emptied group closes, as in VS Code, unless it is the last one.
+    fn group_emptied(self: &Rc<Self>, tabs: &adw::TabView) {
+        if tabs.n_pages() > 0 || self.groups.borrow().len() < 2 {
+            return;
+        }
+        let w = Rc::downgrade(self);
+        let tabs = tabs.clone();
+        // Not during the tab view's own signal handling.
+        glib::idle_add_local_once(move || {
+            let Some(wb) = w.upgrade() else { return };
+            if tabs.n_pages() > 0 {
+                return;
+            }
+            let idx = wb.groups.borrow().iter().position(|(v, _)| *v == tabs);
+            let Some(idx) = idx else { return };
+            if wb.groups.borrow().len() < 2 {
+                return;
+            }
+            wb.detach_groups();
+            wb.groups.borrow_mut().remove(idx);
+            wb.relayout();
+            let next = wb.groups.borrow()[idx.saturating_sub(1)].0.clone();
+            wb.tabs.replace(tabs.clone());
+            wb.set_active_group(&next);
+            if let Some(e) = wb.active_editor() {
+                e.view.grab_focus();
+            }
+        });
+    }
+
+    fn detach_groups(&self) {
+        for (_, b) in self.groups.borrow().iter() {
+            match b.parent() {
+                Some(p) if p.is::<gtk::Paned>() => {
+                    let paned = p.downcast::<gtk::Paned>().unwrap();
+                    // Clear the remembered focus first, or GTK warns later.
+                    paned.set_focus_child(None::<&gtk::Widget>);
+                    if paned.start_child().as_ref() == Some(b.upcast_ref()) {
+                        paned.set_start_child(None::<&gtk::Widget>);
+                    } else {
+                        paned.set_end_child(None::<&gtk::Widget>);
+                    }
+                }
+                Some(p) if p.is::<adw::Bin>() => p.downcast::<adw::Bin>().unwrap().set_child(None::<&gtk::Widget>),
+                _ => {}
+            }
+        }
+    }
+
+    /// Lays the groups out left to right in resizable panes of equal width.
+    fn relayout(&self) {
+        let groups = self.groups.borrow();
+        let n = groups.len() as i32;
+        let mut w: gtk::Widget = groups.last().unwrap().1.clone().upcast();
+        let mut panes = Vec::new();
+        for (_, b) in groups.iter().rev().skip(1) {
+            let p = gtk::Paned::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .start_child(b)
+                .end_child(&w)
+                .shrink_start_child(false)
+                .shrink_end_child(false)
+                .wide_handle(false)
+                .build();
+            panes.push(p.clone());
+            w = p.upcast();
+        }
+        self.groups_host.set_child(Some(&w));
+        // Equal widths once the panes have a size.
+        let host = self.groups_host.clone();
+        glib::idle_add_local_once(move || {
+            // Each pane's first child is one group wide.
+            let width = host.width();
+            for p in &panes {
+                p.set_position(width / n);
+            }
+        });
+        if n == 1 {
+            groups[0].1.remove_css_class("fern-group-active");
+        }
+    }
+
+    /// Rebuilds OPEN EDITORS once the current burst of tab changes is over.
+    fn schedule_open_editors(self: &Rc<Self>) {
+        if self.open_pending.replace(true) {
+            return;
+        }
+        let w = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            let Some(wb) = w.upgrade() else { return };
+            wb.open_pending.set(false);
+            let active = wb.tabs().selected_page().map(|p| p.child());
+            let groups: Vec<Vec<crate::outline::OpenItem>> = wb
+                .groups
+                .borrow()
+                .iter()
+                .map(|(v, _)| {
+                    (0..v.n_pages())
+                        .map(|i| {
+                            let page = v.nth_page(i);
+                            let child = page.child();
+                            let editor = wb.editors.borrow().iter().find(|e| e.root.upcast_ref::<gtk::Widget>() == &child).cloned();
+                            crate::outline::OpenItem {
+                                title: editor.as_ref().map_or_else(|| page.title().to_string(), |e| e.title()),
+                                tooltip: editor
+                                    .as_ref()
+                                    .and_then(|e| e.path.borrow().as_ref().map(|p| p.display().to_string()))
+                                    .unwrap_or_default(),
+                                dirty: editor.as_ref().is_some_and(|e| e.is_dirty()),
+                                active: active.as_ref() == Some(&child),
+                                child,
+                            }
+                        })
+                        .collect()
+                })
+                .collect();
+            let (w1, w2) = (Rc::downgrade(&wb), Rc::downgrade(&wb));
+            wb.sections.set_open(
+                groups,
+                Rc::new(move |c| {
+                    if let Some(wb) = w1.upgrade() {
+                        wb.select_widget(c);
+                    }
+                }),
+                Rc::new(move |c| {
+                    if let Some(wb) = w2.upgrade() {
+                        wb.close_widget(c);
+                    }
+                }),
+            );
+        });
+    }
+
+    /// A single click in the Explorer opens a preview tab that the next one
+    /// replaces; a double-click (`keep`) opens it for good.
+    fn open_from_explorer(self: &Rc<Self>, path: &Path, keep: bool) {
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let already = self.editors.borrow().iter().any(|e| e.path.borrow().as_deref() == Some(&path));
+        if keep || already || !self.settings.borrow().preview_tabs {
+            if let Some(e) = self.open_file(&path)
+                && keep {
+                    self.pin(&e);
+                }
+            return;
+        }
+        let old = self.preview.borrow().as_ref().and_then(std::rc::Weak::upgrade);
+        let old_pos = old.as_ref().filter(|o| !o.is_dirty()).and_then(|o| {
+            let v = self.group_of(&o.root)?;
+            Some((v.clone(), v.page_position(&v.page(&o.root))))
+        });
+        let Some(e) = self.open_file(&path) else { return };
+        if let Some(old) = old.filter(|o| !o.is_dirty() && !Rc::ptr_eq(o, &e)) {
+            // The new preview takes the old one's place in the tab strip.
+            if let Some((v, pos)) = old_pos
+                && v.n_pages() > pos
+                    && let Some(nv) = self.group_of(&e.root).filter(|nv| *nv == v) {
+                        nv.reorder_page(&nv.page(&e.root), pos);
+                    }
+            self.close_widget(&old.root);
+        }
+        self.preview.replace(Some(Rc::downgrade(&e)));
+        let page = self.page_of(&e);
+        page.set_indicator_icon(Some(&gio::ThemedIcon::new("view-reveal-symbolic")));
+        page.set_indicator_tooltip("Preview: edit the file, double-click it or click here to keep it open");
+        page.set_indicator_activatable(true);
+    }
+
+    /// Turns a preview tab into a normal one.
+    fn pin(&self, e: &Rc<Editor>) {
+        let is_preview = self.preview.borrow().as_ref().and_then(std::rc::Weak::upgrade).is_some_and(|p| Rc::ptr_eq(&p, e));
+        if !is_preview {
+            return;
+        }
+        self.preview.take();
+        if self.group_of(&e.root).is_some() {
+            self.page_of(e).set_indicator_icon(None::<&gio::Icon>);
+        }
+    }
+
+    /// OUTLINE shows the active editor's symbols.
+    fn refresh_outline(self: &Rc<Self>) {
+        let editor = self.active_editor();
+        let syms = editor.as_ref().map(|e| e.intel.symbols.borrow().clone()).unwrap_or_default();
+        let w = Rc::downgrade(self);
+        self.sections.set_outline(
+            &syms,
+            Rc::new(move |r| {
+                let Some(e) = w.upgrade().and_then(|wb| wb.active_editor()) else { return };
+                let utf8 = e.lsp_link().is_some_and(|(c, _)| c.utf8.get());
+                let it = lsp::pos_to_iter(e.buffer.upcast_ref(), r[0], r[1], utf8);
+                e.goto(it.line(), it.line_offset());
+            }),
+        );
+        if let Some(e) = editor {
+            let (line, col) = e.cursor();
+            self.sections.follow(line as u32, col as u32);
+        }
+    }
+
+    /// Ctrl+\: opens the current file in a new group to the right.
+    fn split_editor(self: &Rc<Self>) {
+        if self.groups.borrow().len() >= 3 {
+            self.toast("Fern shows at most three editor groups");
+            return;
+        }
+        let cur = self.active_editor();
+        self.add_group_right();
+        if let Some(e) = cur {
+            let view = e.split(&self.settings.borrow());
+            self.add_editor(view.clone());
+            let (line, col) = e.cursor();
+            view.goto(line, col);
+            crate::intel::update_symbols(&view);
+        }
+    }
+
+    /// A new, active group to the right of the active one.
+    fn add_group_right(self: &Rc<Self>) -> adw::TabView {
+        let (tabs, group_box) = make_group();
+        let idx = self.groups.borrow().iter().position(|(v, _)| *v == self.tabs()).map_or(0, |i| i + 1);
+        self.detach_groups();
+        self.groups.borrow_mut().insert(idx, (tabs.clone(), group_box.clone()));
+        self.wire_group(&tabs, &group_box);
+        self.relayout();
+        self.set_active_group(&tabs);
+        if self.zen.borrow().is_some()
+            && let Some(bar) = group_box.first_child() {
+                bar.set_visible(false);
+            }
+        tabs
+    }
+
+    /// Ctrl+Shift+V (here) or Ctrl+K V (to the side): the Markdown preview.
+    fn markdown_preview(self: &Rc<Self>, side: bool) {
+        let Some(e) = self.active_editor() else { return };
+        let is_md = e.source_language_id().is_some_and(|l| l == "markdown")
+            || e.path.borrow().as_ref().is_some_and(|p| p.extension().is_some_and(|x| x == "md" || x == "markdown"));
+        if !is_md {
+            self.toast("The Markdown preview works on Markdown files");
+            return;
+        }
+        if side {
+            if self.groups.borrow().len() >= 3 {
+                self.toast("Fern shows at most three editor groups");
+                return;
+            }
+            self.add_group_right();
+        }
+        let w = Rc::downgrade(self);
+        let preview = crate::markdown::Preview::new(
+            &e,
+            Rc::new(move |p| {
+                if let Some(wb) = w.upgrade() {
+                    wb.open_file(&p);
+                }
+            }),
+        );
+        let tabs = self.tabs();
+        let page = tabs.append(&preview.root);
+        page.set_title(&preview.title());
+        page.set_icon(Some(&gio::ThemedIcon::new("view-reveal-symbolic")));
+        tabs.set_selected_page(&page);
+        self.previews.borrow_mut().push(preview);
+        // Typing goes on in the source when the preview is beside it.
+        if side {
+            e.view.grab_focus();
+        }
+    }
+
+    /// Ctrl+K Z: only the text, full screen and centered. Escape twice leaves.
+    fn toggle_zen(self: &Rc<Self>) {
+        let on = self.zen.borrow().is_none();
+        if on {
+            self.zen.replace(Some((self.sidebar.is_visible(), self.panel.is_visible())));
+            self.sidebar.set_visible(false);
+            self.show_panel(false);
+        } else if let Some((sidebar, panel)) = self.zen.take() {
+            self.sidebar.set_visible(sidebar);
+            self.show_panel(panel);
+        }
+        self.toolbar.set_reveal_top_bars(!on);
+        self.activity_bar.set_visible(!on);
+        self.status.widget.set_visible(!on);
+        for (_, b) in self.groups.borrow().iter() {
+            if let Some(bar) = b.first_child() {
+                bar.set_visible(!on);
+            }
+        }
+        if on {
+            self.window.fullscreen();
+            let w = Rc::downgrade(self);
+            // Center once the window has its fullscreen size.
+            glib::timeout_add_local_once(std::time::Duration::from_millis(250), move || {
+                if let Some(wb) = w.upgrade()
+                    && wb.zen.borrow().is_some() {
+                        let m = ((wb.window.width() - 1000) / 2).max(0);
+                        wb.editor_stack.set_margin_start(m);
+                        wb.editor_stack.set_margin_end(m);
+                    }
+            });
+            self.toast("Zen Mode: press Escape twice to leave");
+        } else {
+            self.window.unfullscreen();
+            self.editor_stack.set_margin_start(0);
+            self.editor_stack.set_margin_end(0);
+        }
+        if let Some(e) = self.active_editor() {
+            e.view.grab_focus();
+        }
+    }
+
+    /// Focuses group `n` (Ctrl+1/2/3).
+    fn focus_group(self: &Rc<Self>, n: usize) {
+        let g = self.groups.borrow().get(n).map(|(v, _)| v.clone());
+        if let Some(v) = g {
+            self.set_active_group(&v);
+            if let Some(e) = self.active_editor() {
+                e.view.grab_focus();
+            }
+        }
+    }
+
+    /// Moves the active tab to the neighbouring group, making one if needed.
+    fn move_editor(self: &Rc<Self>, right: bool) {
+        let tabs = self.tabs();
+        let Some(page) = tabs.selected_page() else { return };
+        let idx = self.groups.borrow().iter().position(|(v, _)| *v == tabs).unwrap_or(0);
+        let target = if right { idx + 1 } else { idx.wrapping_sub(1) };
+        let existing = self.groups.borrow().get(target).map(|(v, _)| v.clone());
+        let dest = match existing {
+            Some(v) => v,
+            None if right && self.groups.borrow().len() < 3 => {
+                let (v, b) = make_group();
+                self.detach_groups();
+                self.groups.borrow_mut().push((v.clone(), b.clone()));
+                self.wire_group(&v, &b);
+                self.relayout();
+                v
+            }
+            None => return,
+        };
+        tabs.transfer_page(&page, &dest, dest.n_pages());
+        self.set_active_group(&dest);
+        dest.set_selected_page(&page);
+    }
+
     pub fn active_editor(&self) -> Option<Rc<Editor>> {
-        let child = self.tabs.selected_page()?.child();
+        let child = self.tabs().selected_page()?.child();
         self.editors.borrow().iter().find(|e| e.root.upcast_ref::<gtk::Widget>() == &child).cloned()
     }
 
     fn page_of(&self, editor: &Editor) -> adw::TabPage {
-        self.tabs.page(&editor.root)
+        self.group_of(&editor.root).unwrap_or_else(|| self.tabs()).page(&editor.root)
     }
 
     fn add_editor(self: &Rc<Self>, editor: Rc<Editor>) {
         editor.set_scheme(&self.scheme_id());
         editor.intel.root_dir.replace(self.workspace.borrow().clone());
+        let w = Rc::downgrade(self);
+        let ew = Rc::downgrade(&editor);
+        editor.intel.on_symbols.replace(Some(Rc::new(move || {
+            if let (Some(wb), Some(e)) = (w.upgrade(), ew.upgrade())
+                && wb.active_editor().is_some_and(|a| Rc::ptr_eq(&a, &e)) {
+                    wb.refresh_outline();
+                }
+        })));
+        let w = Rc::downgrade(self);
+        let ew = Rc::downgrade(&editor);
+        editor.intel.on_caret.replace(Some(Rc::new(move || {
+            if let (Some(wb), Some(e)) = (w.upgrade(), ew.upgrade()) {
+                let (line, col) = e.cursor();
+                if wb.active_editor().is_some_and(|a| Rc::ptr_eq(&a, &e)) {
+                    wb.sections.follow(line as u32, col as u32);
+                }
+            }
+        })));
+        let w = Rc::downgrade(self);
+        let ew = Rc::downgrade(&editor);
+        editor.buffer.connect_modified_changed(move |b| {
+            if let Some(wb) = w.upgrade() {
+                wb.schedule_open_editors();
+                // Editing a preview keeps it, as in VS Code.
+                if b.is_modified()
+                    && let Some(e) = ew.upgrade() {
+                        wb.pin(&e);
+                    }
+            }
+        });
         let w = Rc::downgrade(self);
         editor.intel.on_open.replace(Some(Rc::new(move |p: &Path| {
             if let Some(wb) = w.upgrade() {
@@ -1362,7 +1898,7 @@ impl Workbench {
         })));
         // Register first: appending the first tab selects it, which refreshes the status bar.
         self.editors.borrow_mut().push(editor.clone());
-        let page = self.tabs.append(&editor.root);
+        let page = self.tabs().append(&editor.root);
         page.set_title(&editor.title());
         match &*editor.path.borrow() {
             Some(p) => {
@@ -1431,7 +1967,7 @@ impl Workbench {
         });
         editor.view.add_controller(click);
 
-        self.tabs.set_selected_page(&page);
+        self.tabs().set_selected_page(&page);
         self.update_status();
         editor.view.grab_focus();
     }
@@ -1459,7 +1995,7 @@ impl Workbench {
         let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         let existing = self.editors.borrow().iter().find(|e| e.path.borrow().as_deref() == Some(&path)).cloned();
         if let Some(e) = existing {
-            self.tabs.set_selected_page(&self.page_of(&e));
+            self.select_widget(&e.root);
             e.view.grab_focus();
             return Some(e);
         }
@@ -1471,7 +2007,7 @@ impl Workbench {
         // Replace an untouched empty Untitled tab, like VS Code does.
         if let Some(cur) = self.active_editor()
             && cur.path.borrow().is_none() && !cur.is_dirty() && cur.buffer.char_count() == 0 {
-                self.tabs.close_page(&self.page_of(&cur));
+                self.close_widget(&cur.root);
             }
         self.add_editor(editor.clone());
         self.attach_lsp(&editor);
@@ -1556,7 +2092,10 @@ impl Workbench {
         }
         let child = page.child();
         let editor = self.editors.borrow().iter().find(|e| e.root.upcast_ref::<gtk::Widget>() == &child).cloned();
-        let Some(editor) = editor.filter(|e| e.is_dirty()) else {
+        let shared = editor.as_ref().is_some_and(|e| {
+            self.editors.borrow().iter().filter(|o| Rc::ptr_eq(&o.doc, &e.doc)).count() > 1
+        });
+        let Some(editor) = editor.filter(|e| e.is_dirty() && !shared) else {
             tabs.close_page_finish(page, true);
             return;
         };
@@ -1618,7 +2157,7 @@ impl Workbench {
                         }
                     }
                     if let Some(e) = dirty.iter().find(|e| e.is_dirty()) {
-                        wb.tabs.set_selected_page(&wb.page_of(e));
+                        wb.select_widget(&e.root);
                         wb.toast("Save this file first, or discard it");
                         return;
                     }
@@ -2088,7 +2627,7 @@ impl Workbench {
         let path = root.join(rel);
         let existing = self.diffs.borrow().iter().find(|d| d.key == (path.clone(), staged)).cloned();
         if let Some(d) = existing {
-            self.tabs.close_page(&self.tabs.page(&d.root));
+            self.close_widget(&d.root);
         }
         let root = root.to_path_buf();
         let rel = rel.to_string();
@@ -2116,14 +2655,14 @@ impl Workbench {
                     wb.open_file(&p);
                 }
             });
-            let page = wb.tabs.append(&view.root);
+            let page = wb.tabs().append(&view.root);
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             page.set_title(&format!("{name} ({})", labels.1));
             page.set_tooltip(&glib::markup_escape_text(&path.to_string_lossy()));
             page.set_icon(Some(&gio::ThemedIcon::new("fern-git-symbolic")));
             view.set_scheme(&wb.scheme_id());
             wb.diffs.borrow_mut().push(view);
-            wb.tabs.set_selected_page(&page);
+            wb.tabs().set_selected_page(&page);
         });
     }
 
@@ -2188,9 +2727,11 @@ impl Workbench {
             move || {
                 let Some(wb) = w.upgrade() else { return };
                 wb.closing_all.set(true);
-                while wb.tabs.n_pages() > 0 {
-                    let page = wb.tabs.nth_page(0);
-                    wb.tabs.close_page(&page);
+                let groups: Vec<adw::TabView> = wb.groups.borrow().iter().map(|(v, _)| v.clone()).collect();
+                for t in groups {
+                    while t.n_pages() > 0 {
+                        t.close_page(&t.nth_page(0));
+                    }
                 }
                 wb.closing_all.set(false);
             }
@@ -2221,7 +2762,7 @@ impl Workbench {
                         wb.toast("Untitled files were left open");
                         wb.closing_all.set(true);
                         for e in wb.editors.borrow().clone().iter().filter(|e| !e.is_dirty()) {
-                            wb.tabs.close_page(&wb.page_of(e));
+                            wb.close_widget(&e.root);
                         }
                         wb.closing_all.set(false);
                         return;
@@ -2383,7 +2924,7 @@ impl Workbench {
                 }
             }
         }
-        let current = self.tabs.selected_page();
+        let current = self.tabs().selected_page();
         let mut n = 0;
         for (uri, edits) in per_file {
             let Some(path) = lsp::path_for(&uri) else { continue };
@@ -2393,7 +2934,7 @@ impl Workbench {
             }
         }
         if let Some(p) = current {
-            self.tabs.set_selected_page(&p);
+            self.tabs().set_selected_page(&p);
         }
         n
     }
@@ -2470,7 +3011,7 @@ impl Workbench {
             }
             None => {
                 // Settings or a diff tab: use the tab's own title.
-                let t = self.tabs.selected_page().map(|p| p.title().to_string()).unwrap_or_else(|| "Fern".into());
+                let t = self.tabs().selected_page().map(|p| p.title().to_string()).unwrap_or_else(|| "Fern".into());
                 self.title.set_title(&t);
                 self.window.set_title(Some(&if t == "Fern" { t.clone() } else { format!("{t} - Fern") }));
             }
@@ -2513,9 +3054,12 @@ impl Workbench {
     // ---- session ----
 
     fn save_session(&self) {
-        let files: Vec<Value> = (0..self.tabs.n_pages())
-            .filter_map(|i| {
-                let child = self.tabs.nth_page(i).child();
+        let pages: Vec<adw::TabPage> =
+            self.groups.borrow().iter().flat_map(|(v, _)| (0..v.n_pages()).map(|i| v.nth_page(i)).collect::<Vec<_>>()).collect();
+        let files: Vec<Value> = pages
+            .iter()
+            .filter_map(|page| {
+                let child = page.child();
                 let editors = self.editors.borrow();
                 let e = editors.iter().find(|e| e.root.upcast_ref::<gtk::Widget>() == &child)?;
                 let path = e.path.borrow().clone()?;
@@ -2523,7 +3067,7 @@ impl Workbench {
                 Some(json!({"path": path, "line": line, "col": col}))
             })
             .collect();
-        let active = self.tabs.selected_page().map(|p| self.tabs.page_position(&p)).unwrap_or(0);
+        let active = self.tabs().selected_page().and_then(|p| pages.iter().position(|q| *q == p)).unwrap_or(0);
         let session = json!({
             "workspace": self.workspace.borrow().clone(),
             "files": files,
@@ -2574,8 +3118,9 @@ impl Workbench {
             }
         }
         if let Some(i) = s["active"].as_i64()
-            && (i as i32) < self.tabs.n_pages() {
-                self.tabs.set_selected_page(&self.tabs.nth_page(i as i32));
+            && (i as i32) < self.tabs().n_pages() {
+                let t = self.tabs();
+                t.set_selected_page(&t.nth_page(i as i32));
             }
         if s["sidebar"].as_bool() == Some(false) {
             self.sidebar.set_visible(false);
@@ -2641,4 +3186,17 @@ fn to_accel(keys: &str) -> String {
         }
     }
     out
+}
+
+/// An editor group: a tab bar over its tabs.
+fn make_group() -> (adw::TabView, gtk::Box) {
+    let tabs = adw::TabView::new();
+    tabs.set_vexpand(true);
+    let tab_bar = adw::TabBar::builder().view(&tabs).autohide(false).expand_tabs(false).build();
+    tab_bar.add_css_class("fern-tabbar");
+    let group_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    group_box.add_css_class("fern-group");
+    group_box.append(&tab_bar);
+    group_box.append(&tabs);
+    (tabs, group_box)
 }

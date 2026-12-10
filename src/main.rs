@@ -2,6 +2,7 @@
 #![allow(clippy::type_complexity)]
 
 mod diff;
+mod document;
 mod editing;
 mod editor;
 mod explorer;
@@ -10,7 +11,9 @@ mod git;
 mod intel;
 mod keymap;
 mod lsp;
+mod markdown;
 mod multicursor;
+mod outline;
 mod palette;
 mod search;
 mod settings;
