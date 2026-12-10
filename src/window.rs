@@ -135,7 +135,7 @@ const CSS: &str = "
 .fern-activitybar button.active { background-color: alpha(var(--accent-bg-color), 0.18); color: var(--accent-color); }
 .fern-sidebar { background-color: var(--fern-bg); }
 .fern-sidebar list, .fern-sidebar listview { background: transparent; }
-.fern-sidebar .navigation-sidebar > row { min-height: 22px; padding-top: 0; padding-bottom: 0; margin-top: 0; margin-bottom: 0; }
+.fern-sidebar .navigation-sidebar > row { min-height: 26px; padding-top: 0; padding-bottom: 0; margin-top: 0; margin-bottom: 0; }
 .fern-headerbar { background-color: var(--fern-bg); box-shadow: inset 0 -1px var(--fern-line); }
 .fern-body { background-color: var(--fern-bg); }
 .fern-body paned > separator { background: var(--fern-line); min-width: 1px; min-height: 1px; }
@@ -1431,7 +1431,7 @@ impl Workbench {
             None => "window.fern { --fern-bg: var(--view-bg-color); --fern-line: alpha(currentColor, 0.09); }".to_string(),
         };
         self.css.load_from_string(&format!(
-            "{vars}\n.fern-editor {{ font-family: \"{family}\", monospace; font-size: {size}pt; }}"
+            "{vars}\n.fern-editor {{ font-family: \"{family}\", monospace; font-size: {size}pt; line-height: 1.4; }}"
         ));
     }
 
