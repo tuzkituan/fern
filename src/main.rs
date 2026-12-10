@@ -24,6 +24,7 @@ mod multicursor;
 mod outline;
 mod palette;
 mod search;
+mod runbar;
 mod scroll_lock;
 mod settings;
 mod settings_page;

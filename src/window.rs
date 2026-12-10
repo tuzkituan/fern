@@ -202,6 +202,9 @@ const CSS: &str = "
 .fern-var { font-family: monospace; }
 .fern-bp-dot { color: #e01b24; font-size: 0.8em; }
 .fern-eval { border-radius: 0; font-family: monospace; }
+.fern-runbar { margin-right: 6px; }
+.fern-runbar button { min-width: 28px; padding: 4px 6px; }
+.fern-run-stop { color: var(--error-color); }
 .fern-badge { background-color: var(--accent-bg-color); color: var(--accent-fg-color); border-radius: 99px; font-size: 0.7em; font-weight: bold; min-width: 14px; padding: 0 3px; margin: 4px 6px; }
 .fern-crumbs { min-height: 22px; padding: 0 8px; border-bottom: 1px solid var(--fern-line); }
 .fern-crumb { min-height: 20px; padding: 0 4px; font-size: 0.85em; font-weight: normal; border-radius: 4px; }
@@ -248,7 +251,6 @@ popover.fern-peek.warning > contents { border-top: 2px solid #e5a50a; }
 
 struct StatusBar {
     widget: gtk::Box,
-    device: gtk::Button,
     sync_button: gtk::Button,
     blame: gtk::Label,
     sync: gtk::Box,
@@ -310,6 +312,7 @@ pub struct Workbench {
     /// The running program (F5) and whether it is still alive.
     run_session: RefCell<Option<(crate::extensions::RunnerSpec, Rc<Cell<bool>>)>>,
     run_device: RefCell<Option<crate::extensions::Device>>,
+    run_bar: crate::runbar::RunBar,
     extensions_view: Rc<crate::extensions_view::ExtensionsView>,
     logs: Rc<crate::logs::LogsPanel>,
     debug: Rc<crate::debug::DebugView>,
@@ -424,6 +427,8 @@ impl Workbench {
         let palette_button = flat_button("system-search-symbolic", "Command Palette (Ctrl+Shift+P)");
         palette_button.set_action_name(Some("win.command-palette"));
         header.pack_end(&palette_button);
+        let title_run = crate::runbar::RunBar::new();
+        header.pack_end(&title_run.widget);
 
         // ---- activity bar + sidebar ----
         let explorer = Explorer::new();
@@ -713,6 +718,7 @@ impl Workbench {
             run_term: RefCell::default(),
             run_session: RefCell::default(),
             run_device: RefCell::default(),
+            run_bar: title_run,
             extensions_view: extensions_view.clone(),
             logs: logs.clone(),
             debug: debug_view.clone(),
@@ -921,15 +927,11 @@ impl Workbench {
         widget.append(&utf8);
         widget.append(&eol);
         widget.append(&language);
-        // The device F5 runs on, for runners that have devices.
-        let device = gtk::Button::builder().action_name("win.run-select-device").tooltip_text("Select Device").visible(false).build();
-        device.add_css_class("flat");
-        widget.append(&device);
         let blame = label();
         blame.set_ellipsize(gtk::pango::EllipsizeMode::End);
         blame.set_max_width_chars(28);
         widget.insert_child_after(&blame, Some(&lsp));
-        StatusBar { widget, device, sync_button, blame, sync, sync_label, branch, problems, lsp, position, indent, eol, language, utf8, message }
+        StatusBar { widget, sync_button, blame, sync, sync_label, branch, problems, lsp, position, indent, eol, language, utf8, message }
     }
 
     fn setup_actions(self: &Rc<Self>, _app: &adw::Application) {
@@ -3714,6 +3716,7 @@ impl Workbench {
             configured: Cell::new(false),
         });
         self.debug_session.replace(Some(session));
+        self.refresh_run_bar();
         let w = Rc::downgrade(self);
         self.debug.set_fetch(Some(Rc::new(move |reference, store: &gio::ListStore| {
             let Some(a) = w.upgrade().and_then(|wb| wb.debug_session.borrow().as_ref().map(|s| s.adapter.clone())) else { return };
@@ -3854,6 +3857,7 @@ impl Workbench {
                     None => format!("Paused on {}", body["reason"].as_str().unwrap_or("pause")),
                 };
                 self.debug.status.set_text(&format!("{}: {what}", s.spec.name));
+                self.refresh_run_bar();
                 self.load_stack(&s);
             }
             "continued" => {
@@ -3862,6 +3866,7 @@ impl Workbench {
                 self.debug.clear();
                 self.clear_debug_line();
                 self.debug.status.set_text(&format!("{}: running", s.spec.name));
+                self.refresh_run_bar();
             }
             "exited" => {
                 let code = body["exitCode"].as_i64().unwrap_or(0);
@@ -4011,6 +4016,7 @@ impl Workbench {
         self.debug.clear();
         self.clear_debug_line();
         self.debug.status.set_text("Not debugging. Press F5 to start.");
+        self.refresh_run_bar();
     }
 
     fn debug_evaluate(self: &Rc<Self>, expression: &str) {
@@ -4164,10 +4170,23 @@ impl Workbench {
         if let Some(root) = self.workspace.borrow().clone() {
             self.logs.set_sources(crate::extensions::logs_for(&self.active_extensions(), &root));
         }
-        let shown = self.device_list().is_some();
-        self.status.device.set_visible(shown);
-        let label = self.run_device.borrow().as_ref().map_or("No Device".to_string(), |d| d.name.clone());
-        self.status.device.set_label(&format!("📱 {label}"));
+        self.refresh_run_bar();
+    }
+
+    /// The title bar's run controls follow what can run and what runs.
+    fn refresh_run_bar(&self) {
+        let session = self.debug_session.borrow().clone();
+        let runner = self.run_session.borrow().clone().filter(|(_, alive)| alive.get()).map(|(r, _)| r);
+        let device = self.device_list().map(|_| self.run_device.borrow().as_ref().map_or("No Device".to_string(), |d| d.name.clone()));
+        self.run_bar.set(&crate::runbar::State {
+            can_run: self.runner().is_some(),
+            can_debug: self.debugger().is_some(),
+            device,
+            running: runner.is_some(),
+            debugging: session.is_some(),
+            paused: session.as_ref().is_some_and(|s| s.stopped.get()),
+            can_reload: session.as_ref().is_some_and(|s| !s.spec.reload_request.is_empty()) || runner.is_some_and(|r| !r.reload.is_empty()),
+        });
     }
 
     /// Picks a device from the runner's device list (`then` runs after).
@@ -4240,6 +4259,7 @@ impl Workbench {
         let term = self.terminals.program_terminal(&argv, &root, move |status| {
             a.set(false);
             if let Some(wb) = w.upgrade() {
+                wb.refresh_run_bar();
                 wb.run_status.set_text(&format!("Stopped (exit status {status})"));
             }
         });
@@ -4249,6 +4269,7 @@ impl Workbench {
         let hint = if runner.reload.is_empty() { String::new() } else { " · save to reload".to_string() };
         self.run_status.set_text(&format!("{}{on}{hint}", runner.name));
         self.run_session.replace(Some((runner, alive)));
+        self.refresh_run_bar();
     }
 
     /// Types the runner's reload (or restart) key into the program.
