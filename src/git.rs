@@ -31,13 +31,22 @@ pub struct Status {
 fn git(root: &Path) -> Command {
     let mut c = Command::new("git");
     c.arg("-C").arg(root).env("GIT_TERMINAL_PROMPT", "0").env("GIT_OPTIONAL_LOCKS", "0");
+    // Nobody can answer an SSH prompt from here: fail fast instead of hanging.
+    if std::env::var_os("GIT_SSH_COMMAND").is_none() {
+        c.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=20");
+    }
     c
 }
 
 pub fn run(root: &Path, args: &[&str]) -> Result<String, String> {
+    run_full(root, args).map(|(out, _)| out)
+}
+
+/// Like `run`, but also returns stderr, where push and fetch report.
+pub fn run_full(root: &Path, args: &[&str]) -> Result<(String, String), String> {
     let out = git(root).args(args).output().map_err(|e| e.to_string())?;
     if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        Ok((String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned()))
     } else {
         let err = String::from_utf8_lossy(&out.stderr);
         let err = err.trim();
@@ -135,6 +144,8 @@ pub struct Callbacks {
     pub open_diff: Box<dyn Fn(&Path, &str, bool, char)>,
     pub open_file: Box<dyn Fn(PathBuf)>,
     pub changed: Box<dyn Fn(&Status)>,
+    /// A long git command started (with a label) or finished (None).
+    pub busy: Box<dyn Fn(Option<&str>)>,
 }
 
 pub struct ScmPanel {
@@ -148,6 +159,9 @@ pub struct ScmPanel {
     pub status: RefCell<Option<Status>>,
     rows: RefCell<Vec<Option<(String, bool, char)>>>,
     busy: Cell<bool>,
+    progress: gtk::ProgressBar,
+    pulse: RefCell<Option<glib::SourceId>>,
+    more: RefCell<Option<gtk::MenuButton>>,
     timer: RefCell<Option<glib::SourceId>>,
     pub callbacks: RefCell<Option<Callbacks>>,
     me: RefCell<std::rc::Weak<ScmPanel>>,
@@ -234,7 +248,18 @@ impl ScmPanel {
 
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 4);
         widget.append(&header);
-        widget.append(&stack);
+        // VS Code's thin running bar under the view title.
+        // Floats over the top edge of the view, so showing it moves nothing.
+        let progress = gtk::ProgressBar::builder()
+            .visible(false)
+            .pulse_step(0.12)
+            .valign(gtk::Align::Start)
+            .can_target(false)
+            .build();
+        progress.add_css_class("fern-progress");
+        let body = gtk::Overlay::builder().child(&stack).vexpand(true).build();
+        body.add_overlay(&progress);
+        widget.append(&body);
 
         let panel = Rc::new(ScmPanel {
             widget,
@@ -247,6 +272,9 @@ impl ScmPanel {
             status: RefCell::default(),
             rows: RefCell::default(),
             busy: Cell::new(false),
+            progress: progress.clone(),
+            pulse: RefCell::default(),
+            more: RefCell::default(),
             timer: RefCell::default(),
             callbacks: RefCell::default(),
             me: RefCell::default(),
@@ -277,6 +305,7 @@ impl ScmPanel {
         let more = gtk::MenuButton::builder().icon_name("view-more-symbolic").menu_model(&menu).tooltip_text("More Actions").build();
         more.add_css_class("flat");
         header.append(&more);
+        panel.more.replace(Some(more.clone()));
 
         let group = gio::SimpleActionGroup::new();
         for name in ["pull", "push", "fetch", "stage-all", "unstage-all", "discard-all"] {
@@ -598,7 +627,7 @@ impl ScmPanel {
             let root = st.root.clone();
             let msg = msg.clone();
             let buffer = p.message.buffer();
-            p.busy.set(true);
+            p.set_busy(Some("Committing…"));
             let w = p.weak();
             glib::spawn_future_local(async move {
                 let r = gio::spawn_blocking(move || {
@@ -610,9 +639,12 @@ impl ScmPanel {
                 .await
                 .unwrap_or_else(|_| Err("git failed".into()));
                 let Some(p) = w.upgrade() else { return };
-                p.busy.set(false);
+                p.set_busy(None);
                 match r {
-                    Ok(_) => buffer.set_text(""),
+                    Ok(_) => {
+                        buffer.set_text("");
+                        toast(&p.widget, "Committed");
+                    }
                     Err(e) => toast(&p.widget, &e),
                 }
                 p.refresh();
@@ -637,26 +669,74 @@ impl ScmPanel {
         }
     }
 
-    /// Runs git in the background, then refreshes; `done` is toasted on success.
+    /// Shows or clears the running state: progress bar, disabled actions,
+    /// and the status bar spinner (through the `busy` callback).
+    fn set_busy(&self, label: Option<&str>) {
+        let on = label.is_some();
+        self.busy.set(on);
+        self.progress.set_visible(on);
+        self.commit.set_sensitive(!on);
+        if let Some(m) = &*self.more.borrow() {
+            m.set_sensitive(!on);
+        }
+        if let Some(id) = self.pulse.take() {
+            id.remove();
+        }
+        if on {
+            let bar = self.progress.clone();
+            let id = glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
+                bar.pulse();
+                glib::ControlFlow::Continue
+            });
+            self.pulse.replace(Some(id));
+        }
+        if let Some(cb) = &*self.callbacks.borrow() {
+            (cb.busy)(label);
+        }
+    }
+
+    /// Runs git in the background with visible progress, then refreshes.
+    /// `done` is toasted on success unless git said something more useful.
     fn spawn(&self, root: PathBuf, args: Vec<String>, done: Option<&'static str>) {
         if self.busy.get() {
+            toast(&self.widget, "Git is still working on the previous command");
             return;
         }
-        self.busy.set(true);
+        let label = match args.first().map(String::as_str) {
+            Some("pull") => "Pulling…",
+            Some("push") => "Pushing…",
+            Some("fetch") => "Fetching…",
+            Some("commit") => "Committing…",
+            Some("init") => "Initializing…",
+            Some("restore") | Some("reset") => "Discarding…",
+            _ => "Running git…",
+        };
+        self.set_busy(Some(label));
+        let op = args.first().cloned().unwrap_or_default();
         let w = self.weak();
         glib::spawn_future_local(async move {
             let r = gio::spawn_blocking(move || {
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
-                run(&root, &args)
+                run_full(&root, &args)
             })
             .await
             .unwrap_or_else(|_| Err("git failed".into()));
             let Some(p) = w.upgrade() else { return };
-            p.busy.set(false);
-            match (r, done) {
-                (Ok(_), Some(msg)) => toast(&p.widget, msg),
-                (Err(e), _) => toast(&p.widget, &e),
-                _ => {}
+            p.set_busy(None);
+            match r {
+                Ok((out, err)) => {
+                    let said = |text: &str, needle: &str| text.lines().any(|l| l.contains(needle));
+                    let msg = match op.as_str() {
+                        "pull" if said(&out, "Already up to date") => Some("Already up to date".to_string()),
+                        "pull" => out.lines().rev().find(|l| l.contains("changed")).map(|l| format!("Pulled: {}", l.trim())),
+                        "push" if said(&err, "Everything up-to-date") => Some("Everything up to date".to_string()),
+                        _ => None,
+                    };
+                    if let Some(m) = msg.or(done.map(String::from)) {
+                        toast(&p.widget, &m);
+                    }
+                }
+                Err(e) => toast(&p.widget, &e),
             }
             p.refresh();
         });

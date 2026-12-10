@@ -130,11 +130,15 @@ const CSS: &str = "
 .fern-drop-zone { background-color: alpha(var(--accent-bg-color), 0.16); box-shadow: inset 0 0 0 1px alpha(var(--accent-bg-color), 0.5); }
 .fern-drop-hint { background-color: var(--popover-bg-color); color: var(--popover-fg-color); border-radius: 6px; padding: 4px 10px; box-shadow: 0 1px 4px rgba(0,0,0,0.3); font-size: 0.9em; }
 .fern-drag-pill { background-color: var(--popover-bg-color); color: var(--popover-fg-color); border-radius: 99px; padding: 2px 10px; box-shadow: 0 0 0 1px alpha(currentColor, 0.15), 0 1px 3px rgba(0,0,0,0.3); font-size: 0.85em; }
+.fern-progress { min-height: 2px; margin: 0; }
+.fern-progress trough, .fern-progress progress { min-height: 2px; border-radius: 0; }
 .fern-start-keys { font-family: monospace; padding: 1px 6px; border-radius: 5px; background-color: alpha(currentColor, 0.08); }
 ";
 
 struct StatusBar {
     widget: gtk::Box,
+    sync: gtk::Box,
+    sync_label: gtk::Label,
     branch: gtk::Button,
     problems: gtk::Button,
     lsp: gtk::Label,
@@ -608,6 +612,12 @@ impl Workbench {
         let eol = label();
         let language = label();
         widget.append(&branch);
+        // Shown while a git command runs, like VS Code's spinning sync icon.
+        let sync = gtk::Box::builder().spacing(6).visible(false).margin_start(6).margin_end(6).build();
+        sync.append(&adw::Spinner::new());
+        let sync_label = gtk::Label::new(None);
+        sync.append(&sync_label);
+        widget.append(&sync);
         widget.append(&problems);
         widget.append(&lsp);
         widget.append(&message);
@@ -618,7 +628,7 @@ impl Workbench {
         widget.append(&utf8);
         widget.append(&eol);
         widget.append(&language);
-        StatusBar { widget, branch, problems, lsp, position, indent, eol, language, utf8, message }
+        StatusBar { widget, sync, sync_label, branch, problems, lsp, position, indent, eol, language, utf8, message }
     }
 
     fn setup_actions(self: &Rc<Self>, _app: &adw::Application) {
@@ -926,6 +936,7 @@ impl Workbench {
         let w = Rc::downgrade(self);
         let w2 = Rc::downgrade(self);
         let w3 = Rc::downgrade(self);
+        let w4 = Rc::downgrade(self);
         *self.scm.callbacks.borrow_mut() = Some(git::Callbacks {
             open_diff: Box::new(move |root, rel, staged, status| {
                 if let Some(wb) = w.upgrade() {
@@ -940,6 +951,12 @@ impl Workbench {
             changed: Box::new(move |st| {
                 if let Some(wb) = w3.upgrade() {
                     wb.git_changed(st);
+                }
+            }),
+            busy: Box::new(move |label| {
+                if let Some(wb) = w4.upgrade() {
+                    wb.status.sync.set_visible(label.is_some());
+                    wb.status.sync_label.set_text(label.unwrap_or(""));
                 }
             }),
         });
