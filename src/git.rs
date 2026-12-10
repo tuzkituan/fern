@@ -425,7 +425,7 @@ impl ScmPanel {
         self.commit.set_tooltip_text(Some(&format!("Commit to “{branch}”")));
         self.title.set_label("SOURCE CONTROL");
         for (staged, changes, title) in [(true, &st.staged, "Staged Changes"), (false, &st.unstaged, "Changes")] {
-            if changes.is_empty() && (staged || !st.staged.is_empty()) {
+            if changes.is_empty() {
                 continue;
             }
             list.append(&self.section(title, changes.len(), staged));
