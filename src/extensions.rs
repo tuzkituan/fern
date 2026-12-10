@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 pub struct Extension {
     pub name: String,
     pub language_server: Vec<ServerSpec>,
+    pub formatter: Vec<FormatterSpec>,
     pub snippets: Vec<SnippetFile>,
     /// Where it was loaded from (None for a built-in).
     #[serde(skip)]
@@ -65,6 +66,18 @@ impl Default for ServerSpec {
     }
 }
 
+/// A program that formats a file: the text on stdin, formatted on stdout.
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct FormatterSpec {
+    pub name: String,
+    pub languages: Vec<String>,
+    /// `{file}` stands for the file's path (for the formatter's config).
+    pub command: Vec<String>,
+    pub local: Vec<String>,
+    pub activation: Vec<String>,
+}
+
 #[derive(Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct SnippetFile {
@@ -96,6 +109,8 @@ const BUILTIN: &[(&str, &[(&str, &str)])] = &[
     (include_str!("../extensions/web/extension.toml"), &[]),
     (include_str!("../extensions/tailwind/extension.toml"), &[]),
     (include_str!("../extensions/eslint/extension.toml"), &[]),
+    (include_str!("../extensions/prettier/extension.toml"), &[]),
+    (include_str!("../extensions/biome/extension.toml"), &[]),
 ];
 
 /// Parses VS Code snippet JSON: `{ name: { prefix, body, description } }`,
@@ -283,6 +298,25 @@ pub fn servers_for(
     out
 }
 
+/// The project's own formatter for a file (Prettier, Biome), with `{file}`
+/// filled in, if the project uses one and it can be found.
+pub fn formatter_for(exts: &[Extension], lang: &str, file: &Path, root: &Path, find: impl Fn(&str) -> bool) -> Option<(String, Vec<String>)> {
+    for f in exts.iter().flat_map(|e| e.formatter.iter()) {
+        if !f.languages.iter().any(|l| l == lang) {
+            continue;
+        }
+        let as_server = ServerSpec { command: f.command.clone(), local: f.local.clone(), activation: f.activation.clone(), ..Default::default() };
+        if !activated(&as_server, file, root) {
+            continue;
+        }
+        if let Some(argv) = resolve_argv(&as_server, file, root, &find) {
+            let path = file.to_string_lossy();
+            return Some((f.name.clone(), argv.iter().map(|a| a.replace("{file}", &path)).collect()));
+        }
+    }
+    None
+}
+
 /// Every root marker the extensions know, for finding a project's folder.
 pub fn root_markers(exts: &[Extension]) -> Vec<String> {
     let mut m: Vec<String> = exts.iter().flat_map(|e| e.language_server.iter().flat_map(|s| s.root_markers.clone())).collect();
@@ -393,6 +427,21 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(glob_match("tailwind.config.*", "tailwind.config.ts"));
         assert!(!glob_match("tailwind.config.*", "tailwind.css"));
+    }
+
+    #[test]
+    fn formatter_only_in_projects_that_use_it() {
+        let dir = std::env::temp_dir().join(format!("fern-fmt-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let file = dir.join("src/a.ts");
+        let e = exts();
+        assert_eq!(formatter_for(&e, "typescript", &file, &dir, |_| true), None);
+        std::fs::write(dir.join(".prettierrc"), "{}").unwrap();
+        let (name, argv) = formatter_for(&e, "typescript", &file, &dir, |p| p == "prettier").unwrap();
+        assert_eq!(name, "prettier");
+        assert_eq!(argv, ["prettier", "--stdin-filepath", &*file.to_string_lossy()]);
+        assert_eq!(formatter_for(&e, "rust", &file, &dir, |_| true), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

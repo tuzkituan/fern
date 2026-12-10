@@ -1,0 +1,9 @@
+# Prettier formats on save and with Format Document, in projects that use it.
+name = "prettier"
+
+[[formatter]]
+name = "prettier"
+languages = ["javascript", "typescript", "javascriptreact", "typescriptreact", "json", "css", "scss", "less", "html", "markdown", "yaml"]
+command = ["prettier", "--stdin-filepath", "{file}"]
+local = ["node_modules/.bin/prettier"]
+activation = [".prettierrc", ".prettierrc.*", "prettier.config.*", "package.json#prettier"]

@@ -77,6 +77,32 @@ pub fn run_input(root: &Path, args: &[&str], input: &str) -> Result<String, Stri
     }
 }
 
+/// Runs a program in `cwd` with `input` on stdin; its stdout, or the first
+/// line of its errors.
+pub fn run_program(argv: &[String], cwd: &Path, input: &str) -> Result<String, String> {
+    use std::io::Write;
+    let (program, args) = argv.split_first().ok_or("no command")?;
+    let mut child = Command::new(program)
+        .args(args)
+        .current_dir(cwd)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let mut stdin = child.stdin.take().ok_or("no stdin")?;
+    let data = input.as_bytes().to_vec();
+    let writer = std::thread::spawn(move || stdin.write_all(&data));
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let _ = writer.join();
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr);
+        Err(err.lines().find(|l| !l.trim().is_empty()).unwrap_or("failed").trim().to_string())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct BlameLine {
     pub author: String,

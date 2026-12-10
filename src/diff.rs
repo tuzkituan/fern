@@ -85,6 +85,33 @@ pub fn hunks(old: &str, new: &str) -> Vec<Hunk> {
         .collect()
 }
 
+/// Line edits turning `old` into `new`, as (start char, end char, text) in
+/// `old`, last first: applying them in order keeps earlier offsets valid.
+/// Only changed lines are touched, so the caret and undo stay sensible.
+pub fn line_edits(old: &str, new: &str) -> Vec<(usize, usize, String)> {
+    let mut starts = vec![0usize];
+    for l in old.split_inclusive('\n') {
+        starts.push(starts.last().unwrap() + l.chars().count());
+    }
+    let new_lines: Vec<&str> = new.split_inclusive('\n').collect();
+    let mut out: Vec<(usize, usize, String)> = diff_lines(old, new)
+        .ops()
+        .iter()
+        .filter_map(|op| {
+            let (o, olen, n, nlen) = match *op {
+                DiffOp::Equal { .. } => return None,
+                DiffOp::Delete { old_index, old_len, new_index } => (old_index, old_len, new_index, 0),
+                DiffOp::Insert { old_index, new_index, new_len } => (old_index, 0, new_index, new_len),
+                DiffOp::Replace { old_index, old_len, new_index, new_len } => (old_index, old_len, new_index, new_len),
+            };
+            let last = starts.len() - 1;
+            Some((starts[o.min(last)], starts[(o + olen).min(last)], new_lines[n..(n + nlen).min(new_lines.len())].concat()))
+        })
+        .collect();
+    out.reverse();
+    out
+}
+
 /// `old` with one hunk's old lines replaced by `new_lines`: what the index
 /// holds once that change alone is staged.
 pub fn apply_hunk(old: &str, h: &Hunk, new_lines: &[String]) -> String {
@@ -413,6 +440,17 @@ mod tests {
         assert_eq!(m.get(&0), Some(&Kind::Deleted));
         let m = markers("a\n", "a\nb\n");
         assert_eq!(m.get(&1), Some(&Kind::Added));
+    }
+
+    #[test]
+    fn line_edits_rebuild_the_new_text() {
+        for (old, new) in [("a\nb\nc\n", "a\nB\nc\nd\n"), ("x = 1;\ny=2\n", "x = 1;\ny = 2;\n"), ("a\nb", "b\n"), ("", "z\n")] {
+            let mut text: Vec<char> = old.chars().collect();
+            for (s, e, t) in line_edits(old, new) {
+                text.splice(s..e, t.chars());
+            }
+            assert_eq!(text.into_iter().collect::<String>(), new);
+        }
     }
 
     #[test]

@@ -2258,7 +2258,8 @@ impl Workbench {
     /// trim whitespace, final newline, then write.
     fn write(self: &Rc<Self>, editor: &Rc<Editor>) {
         let format = self.settings.borrow().format_on_save
-            && editor.lsp_link().is_some_and(|(c, _)| c.has_capability("documentFormattingProvider"));
+            && (self.project_formatter(editor).is_some()
+                || editor.lsp_link().is_some_and(|(c, _)| c.has_capability("documentFormattingProvider")));
         if format {
             let w = Rc::downgrade(self);
             let e = editor.clone();
@@ -3333,7 +3334,55 @@ impl Workbench {
     }
 
     /// Formats the editor with its language server, then runs `then`.
+    /// The project's own formatter for this file (Prettier, Biome).
+    fn project_formatter(&self, editor: &Editor) -> Option<(String, Vec<String>, PathBuf)> {
+        let lang = lsp::language_id(&editor.source_language_id()?).to_string();
+        let path = editor.path.borrow().clone()?;
+        let root = self.project_root(&path);
+        let (name, argv) =
+            crate::extensions::formatter_for(&self.extensions.borrow(), &lang, &path, &root, |p| glib::find_program_in_path(p).is_some())?;
+        Some((name, argv, root))
+    }
+
+    /// Runs the project's formatter on the text and applies the result as
+    /// line edits.
+    fn format_with(self: &Rc<Self>, editor: &Rc<Editor>, name: String, argv: Vec<String>, root: PathBuf, then: Option<Box<dyn FnOnce()>>) {
+        let (s, e) = editor.buffer.bounds();
+        let text = editor.buffer.text(&s, &e, true).to_string();
+        let input = text.clone();
+        let w = Rc::downgrade(self);
+        let ed = Rc::downgrade(editor);
+        glib::spawn_future_local(async move {
+            let out = gio::spawn_blocking(move || crate::git::run_program(&argv, &root, &input)).await.unwrap_or_else(|_| Err("failed".into()));
+            let (Some(wb), Some(e)) = (w.upgrade(), ed.upgrade()) else { return };
+            match out {
+                // Only when the text did not change meanwhile.
+                Ok(formatted) => {
+                    let (s, end) = e.buffer.bounds();
+                    if e.buffer.text(&s, &end, true) == text && formatted != text {
+                        e.buffer.begin_user_action();
+                        for (a, b, t) in crate::diff::line_edits(&text, &formatted) {
+                            let mut si = e.buffer.iter_at_offset(a as i32);
+                            let mut ei = e.buffer.iter_at_offset(b as i32);
+                            e.buffer.delete(&mut si, &mut ei);
+                            e.buffer.insert(&mut si, &t);
+                        }
+                        e.buffer.end_user_action();
+                    }
+                }
+                Err(err) => wb.toast(&format!("{name}: {err}")),
+            }
+            if let Some(f) = then {
+                f();
+            }
+        });
+    }
+
     fn format(self: &Rc<Self>, editor: &Rc<Editor>, then: Option<Box<dyn FnOnce()>>) {
+        if let Some((name, argv, root)) = self.project_formatter(editor) {
+            self.format_with(editor, name, argv, root, then);
+            return;
+        }
         let Some((client, uri)) = editor.lsp_link().filter(|(c, _)| c.has_capability("documentFormattingProvider")) else {
             if then.is_none() {
                 self.toast("No formatter for this file");

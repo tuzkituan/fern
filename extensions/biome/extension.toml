@@ -1,0 +1,9 @@
+# Biome formats on save and with Format Document, in projects that use it.
+name = "biome"
+
+[[formatter]]
+name = "biome"
+languages = ["javascript", "typescript", "javascriptreact", "typescriptreact", "json", "css"]
+command = ["biome", "format", "--stdin-file-path={file}"]
+local = ["node_modules/.bin/biome"]
+activation = ["biome.json", "biome.jsonc"]
