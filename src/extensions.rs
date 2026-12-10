@@ -739,6 +739,17 @@ mod tests {
     }
 
     #[test]
+    fn new_extension_template_loads() {
+        let manifest = include_str!("../data/extension-template.toml").replace("{name}", "mine").replace("{lang}", "kotlin");
+        let snippet = r#"{"Example": {"prefix": "mine", "body": ["${1:hello} from mine$0"]}}"#.to_string();
+        let e = parse(&manifest, |p| (p == "snippets/mine.json").then(|| snippet.clone())).unwrap();
+        assert_eq!(e.name, "mine");
+        assert_eq!(e.loaded_snippets.len(), 1);
+        assert_eq!(e.loaded_snippets[0].languages, ["kotlin"]);
+        assert!(e.language_server.is_empty());
+    }
+
+    #[test]
     fn settings_sections_and_expansion() {
         let s = serde_json::json!({"css": {"validate": true}, "workspaceFolder": {"uri": "${rootUri}"}});
         assert_eq!(settings_section(&s, Some("css.validate")), true);

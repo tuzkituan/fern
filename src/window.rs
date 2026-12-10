@@ -108,6 +108,7 @@ pub const COMMANDS: &[Command] = &[
     Command { title: "View: Show Logs", action: "show-logs" },
     Command { title: "Extensions: Open Extensions Folder", action: "open-extensions-folder" },
     Command { title: "Extensions: Show Extensions", action: "show-extensions" },
+    Command { title: "Extensions: New Extension", action: "new-extension" },
     Command { title: "Extensions: Reload Extensions", action: "reload-extensions" },
     Command { title: "Markdown: Open Preview", action: "markdown-preview" },
     Command { title: "Markdown: Open Preview to the Side", action: "markdown-preview-side" },
@@ -1164,6 +1165,7 @@ impl Workbench {
             "show-debug-console" => self.show_panel_page("debug-console"),
             "run-select-device" => self.select_device(None),
             "show-logs" => self.show_panel_page("logs"),
+            "new-extension" => self.new_extension(),
             "open-extensions-folder" => {
                 let dir = crate::extensions::user_dir();
                 let _ = std::fs::create_dir_all(&dir);
@@ -3575,6 +3577,38 @@ impl Workbench {
         self.extensions_view.set(&self.extensions.borrow(), &self.settings.borrow().disabled_extensions, toggle);
         self.reattach_all_lsp();
         self.update_device_button();
+    }
+
+    /// Asks for a name, then makes an extension folder from the template,
+    /// for the open file's language, and opens its manifest.
+    fn new_extension(self: &Rc<Self>) {
+        let lang = self.active_editor().and_then(|e| e.source_language_id()).map(|l| lsp::language_id(&l).to_string()).unwrap_or_else(|| "plaintext".into());
+        let w = Rc::downgrade(self);
+        let body = format!("A folder in your extensions folder, for {lang} files to start with");
+        let initial = lang.clone();
+        crate::explorer::prompt(&self.window, "New Extension", Some(&body), &initial, "Create", move |name| {
+            let Some(wb) = w.upgrade() else { return };
+            let name: String = name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).collect();
+            let dir = crate::extensions::user_dir().join(&name);
+            if dir.exists() {
+                wb.toast(&format!("There is already an extension called {name}"));
+                return;
+            }
+            let manifest = include_str!("../data/extension-template.toml").replace("{name}", &name).replace("{lang}", &lang);
+            let snippets = format!(
+                "{{\n  \"Example\": {{\n    \"prefix\": \"{name}\",\n    \"body\": [\"${{1:hello}} from {name}$0\"],\n    \"description\": \"An example snippet\"\n  }}\n}}\n"
+            );
+            let made = std::fs::create_dir_all(dir.join("snippets"))
+                .and_then(|_| std::fs::write(dir.join("extension.toml"), manifest))
+                .and_then(|_| std::fs::write(dir.join("snippets").join(format!("{name}.json")), snippets));
+            if let Err(e) = made {
+                wb.toast(&format!("Could not create the extension: {e}"));
+                return;
+            }
+            wb.run_action("reload-extensions");
+            wb.open_file(&dir.join("extension.toml"));
+            wb.toast("Edit it, save, then Reload Extensions");
+        });
     }
 
     // ---- debugging ----

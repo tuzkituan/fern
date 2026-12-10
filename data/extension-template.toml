@@ -1,0 +1,45 @@
+# A Fern extension. Uncomment what you need, save, then press Reload in the
+# Extensions view. Every section is optional. Guide and all fields:
+# https://github.com/tuzkituan/fern/blob/main/EXTENSIONS.md
+# The built-in extensions are good examples: extensions/*/extension.toml.
+
+name = "{name}"
+description = "What this extension adds"
+
+# Snippets, in VS Code's format (prefix, body, description).
+[[snippets]]
+path = "snippets/{name}.json"
+languages = ["{lang}"]
+
+# A language server: completion, errors, go to definition, rename, format.
+# [[language_server]]
+# name = "{name}"
+# languages = ["{lang}"]
+# command = ["my-language-server", "--stdio"]
+# local = ["node_modules/.bin/my-language-server"]   # the project's own copy first
+# root_markers = ["package.json"]                    # files that mark a project root
+# activation = []                                    # only in projects that have these
+# install = "bun add -g my-language-server"          # what the Install button runs
+# [language_server.settings.mySection]               # answers to workspace/configuration
+# someOption = true
+
+# A formatter: gets the file on stdin, prints it formatted.
+# [[formatter]]
+# name = "myfmt"
+# languages = ["{lang}"]
+# command = ["myfmt", "--stdin-filepath", "{file}"]
+# activation = [".myfmtrc"]
+
+# A palette command: a shell script run in a terminal.
+# [[command]]
+# title = "{name}: Say Hello"
+# run = "echo hello from {root}"
+
+# What F5 / Ctrl+F5 runs, and the keys typed into it to reload or stop.
+# [[runner]]
+# name = "My App"
+# activation = ["my.config"]
+# command = ["my-tool", "run"]
+# reload = "r"
+# stop = "q"
+# reload_on_save = ["{lang}"]
