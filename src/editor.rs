@@ -43,6 +43,8 @@ pub struct Editor {
     pub git: crate::editor_git::State,
     /// Dart closing labels at line ends.
     closing: sourceview5::AnnotationProvider,
+    /// Problems at line ends.
+    problems: sourceview5::AnnotationProvider,
     colors: crate::colors::ColorGutter,
     colors_on: Cell<bool>,
     pub breakpoints: crate::debug::BreakpointGutter,
@@ -97,6 +99,8 @@ impl Editor {
         let git = crate::editor_git::State::new(&view);
         let closing = sourceview5::AnnotationProvider::new();
         sourceview5::prelude::ViewExt::annotations(view.upcast_ref::<sourceview5::View>()).add_provider(&closing);
+        let problems = sourceview5::AnnotationProvider::new();
+        sourceview5::prelude::ViewExt::annotations(view.upcast_ref::<sourceview5::View>()).add_provider(&problems);
         // Sticky scroll and the lightbulb float over the text, not the minimap.
         let text_overlay = gtk::Overlay::builder().child(&scrolled).hexpand(true).build();
         text_overlay.add_overlay(&intel.sticky);
@@ -131,6 +135,7 @@ impl Editor {
             intel,
             git,
             closing,
+            problems,
             colors: crate::colors::ColorGutter::default(),
             colors_on: Cell::new(true),
             breakpoints: crate::debug::BreakpointGutter::default(),
@@ -508,6 +513,21 @@ impl Editor {
             end.forward_line();
             self.buffer.apply_tag(&tag, &start, &end);
         }
+    }
+
+    /// The document's diagnostics, and each problem line's message at its end.
+    pub fn show_diagnostics(&self, diags: Vec<crate::lsp::Diag>) {
+        self.problems.remove_all();
+        for (line, severity, text) in crate::lsp::inline_problems(&diags) {
+            let style = match severity {
+                1 => sourceview5::AnnotationStyle::Error,
+                2 => sourceview5::AnnotationStyle::Warning,
+                _ => sourceview5::AnnotationStyle::Accent,
+            };
+            let a = sourceview5::Annotation::new(Some(&text), None::<gtk::gio::Icon>, line as i32, style);
+            self.problems.add_annotation(&a);
+        }
+        self.set_diagnostics(diags);
     }
 
     pub fn set_closing_labels(&self, labels: &[(i32, String)]) {

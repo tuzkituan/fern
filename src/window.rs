@@ -2793,7 +2793,7 @@ impl Workbench {
         }
         let uri = lsp::uri_for(&path);
         if let Some(d) = self.lsp.diagnostics.borrow().get(&uri) {
-            editor.set_diagnostics(d.clone());
+            editor.show_diagnostics(d.clone());
         }
     }
 
@@ -2912,7 +2912,7 @@ impl Workbench {
         if let Some(path) = lsp::path_for(uri) {
             for e in self.editors.borrow().iter() {
                 if e.path.borrow().as_deref() == Some(path.as_path()) {
-                    e.set_diagnostics(diags.clone());
+                    e.show_diagnostics(diags.clone());
                 }
             }
         }

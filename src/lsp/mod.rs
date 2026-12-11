@@ -218,3 +218,43 @@ impl Lsp {
         }
     }
 }
+
+/// What each line shows at its end, as Error Lens and Zed do: the most
+/// severe problem starting there (first line of its message), with how many
+/// more the line has.
+pub fn inline_problems(diags: &[Diag]) -> Vec<(u32, u8, String)> {
+    let mut by_line: BTreeMap<u32, Vec<&Diag>> = BTreeMap::new();
+    for d in diags.iter().filter(|d| d.severity <= 3) {
+        by_line.entry(d.range[0]).or_default().push(d);
+    }
+    by_line
+        .into_iter()
+        .map(|(line, mut ds)| {
+            ds.sort_by_key(|d| d.severity);
+            let first = ds[0].message.lines().next().unwrap_or("").trim();
+            let text = match ds.len() {
+                1 => first.to_string(),
+                n => format!("{first} (+{})", n - 1),
+            };
+            (line, ds[0].severity, text)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn diag(line: u32, severity: u8, message: &str) -> Diag {
+        Diag { range: [line, 0, line, 1], severity, message: message.into(), utf8: false, raw: Value::Null, server: String::new() }
+    }
+
+    #[test]
+    fn one_problem_per_line_most_severe_first() {
+        let d = [diag(3, 2, "unused"), diag(3, 1, "type error\nmore detail"), diag(7, 3, "info"), diag(9, 4, "hint")];
+        assert_eq!(
+            inline_problems(&d),
+            vec![(3, 1, "type error (+1)".to_string()), (7, 3, "info".to_string())]
+        );
+    }
+}
