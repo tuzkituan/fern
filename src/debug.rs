@@ -226,7 +226,8 @@ impl DebugView {
         widget.append(&bp_scroll);
 
         let output = gtk::TextView::builder().editable(false).cursor_visible(false).monospace(true).wrap_mode(gtk::WrapMode::WordChar).build();
-        output.set_left_margin(8);
+        output.set_left_margin(12);
+        output.set_right_margin(12);
         output.set_top_margin(4);
         let out_scroll = gtk::ScrolledWindow::builder().child(&output).vexpand(true).build();
         let eval = gtk::Entry::builder().placeholder_text("Evaluate an expression while paused").build();

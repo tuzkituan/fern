@@ -187,6 +187,7 @@ const CSS: &str = "
 .fern-panel { background-color: var(--fern-bg); }
 .fern-panel-header { padding: 2px 6px; }
 .fern-panel vte-terminal { padding: 4px 12px; }
+.fern-run-bar { padding: 2px 6px 2px 12px; }
 .fern-statusbar { padding: 0 6px; background-color: var(--fern-bg); border-top: 1px solid var(--fern-line); font-size: 0.85em; }
 .fern-statusbar button { padding: 0 8px; min-height: 22px; border-radius: 4px; font-weight: normal; }
 .fern-findbar { padding: 6px; background-color: var(--fern-bg); border-bottom: 1px solid var(--fern-line); }
@@ -195,7 +196,7 @@ const CSS: &str = "
 .fern-diff-left { border-right: 1px solid var(--fern-line); }
 .fern-settings { background-color: var(--fern-bg); }
 .fern-logs { font-family: monospace; background: none; }
-.fern-log-line { padding: 0 8px; }
+.fern-log-line { padding: 0 12px; }
 .log-V, .log-D { opacity: 0.65; }
 .log-W { color: var(--warning-color); }
 .log-E, .log-F { color: var(--error-color); }
