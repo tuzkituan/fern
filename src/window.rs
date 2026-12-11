@@ -154,6 +154,8 @@ pub const COMMANDS: &[Command] = &[
     Command { title: "Preferences: Keyboard Shortcuts", action: "shortcuts" },
     Command { title: "Preferences: Color Theme", action: "color-theme" },
     Command { title: "Git: View File History", action: "file-history" },
+    Command { title: "Git: Open on Remote", action: "git-open-remote" },
+    Command { title: "Git: Copy Remote Link", action: "git-copy-remote-link" },
     Command { title: "Git: Continue Rebase", action: "git-rebase-continue" },
     Command { title: "Git: Abort Rebase", action: "git-rebase-abort" },
     Command { title: "Git: Abort Merge", action: "git-merge-abort" },
@@ -1221,6 +1223,8 @@ impl Workbench {
                 self.toast(&format!("Copied {}", shown.display()));
             }
             "file-history" => self.file_history(),
+            "git-open-remote" => self.remote_link(true),
+            "git-copy-remote-link" => self.remote_link(false),
             "git-rebase-continue" | "git-rebase-abort" | "git-merge-abort" => {
                 let Some(root) = self.scm.status.borrow().as_ref().map(|s| s.root.clone()) else { return false };
                 let (args, done): (&[&str], &'static str) = match name {
@@ -3629,6 +3633,43 @@ impl Workbench {
             wb.diffs.borrow_mut().push(view);
             wb.tabs().set_selected_page(&page);
         });
+    }
+
+    /// Git: Open on Remote / Copy Remote Link: the file and selected lines
+    /// on GitHub (GitLab, Bitbucket) at the current commit, a permalink.
+    fn remote_link(self: &Rc<Self>, open: bool) {
+        let Some(e) = self.active_editor() else { return };
+        let Some(path) = e.path.borrow().clone() else { return };
+        let Some(root) = path.parent().and_then(git::toplevel) else {
+            self.toast("This file is not in a Git repository");
+            return;
+        };
+        let rel = path.strip_prefix(&root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+        let (a, b) = match e.buffer.selection_bounds() {
+            Some((s, mut end)) => {
+                // A selection ending at a line's start does not take that line.
+                if end.line_offset() == 0 && end.line() > s.line() {
+                    end.backward_line();
+                }
+                (s.line() as u32 + 1, end.line() as u32 + 1)
+            }
+            None => {
+                let l = e.cursor().0 as u32 + 1;
+                (l, l)
+            }
+        };
+        let remote = git::run(&root, &["remote", "get-url", "origin"]).unwrap_or_default();
+        let rev = git::run(&root, &["rev-parse", "HEAD"]).unwrap_or_default();
+        let Some(url) = git::web_link(&remote, rev.trim(), &rel, (a, b)) else {
+            self.toast("The origin remote is not on GitHub, GitLab or Bitbucket");
+            return;
+        };
+        if open {
+            let _ = gio::AppInfo::launch_default_for_uri(&url, None::<&gio::AppLaunchContext>);
+        } else {
+            self.window.clipboard().set_text(&url);
+            self.toast("Copied the link");
+        }
     }
 
     /// Git: View File History: the commits that touched the current file;

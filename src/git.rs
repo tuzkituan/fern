@@ -255,6 +255,36 @@ pub fn parse_file_log(out: &str) -> Vec<FileCommit> {
         .collect()
 }
 
+/// A link to `rel` at commit `rev` on the remote's website, with lines
+/// `lines` (1-based, first and last) marked; None for hosts it does not know.
+/// SSH host aliases like `github.com-work` count as their host.
+pub fn web_link(remote: &str, rev: &str, rel: &str, lines: (u32, u32)) -> Option<String> {
+    let remote = remote.trim().trim_end_matches('/').trim_end_matches(".git");
+    // https://host/owner/repo, ssh://git@host[:port]/owner/repo, git@host:owner/repo
+    let (host, path) = if let Some(rest) = remote.split_once("://").map(|(_, r)| r) {
+        let rest = rest.rsplit_once('@').map_or(rest, |(_, r)| r);
+        let (host, path) = rest.split_once('/')?;
+        (host.split(':').next()?, path)
+    } else {
+        let rest = remote.rsplit_once('@').map_or(remote, |(_, r)| r);
+        rest.split_once(':')?
+    };
+    let (a, b) = lines;
+    let known = |name: &str| host == name || host.starts_with(&format!("{name}-"));
+    if known("github.com") {
+        let anchor = if a == b { format!("L{a}") } else { format!("L{a}-L{b}") };
+        Some(format!("https://github.com/{path}/blob/{rev}/{rel}#{anchor}"))
+    } else if known("gitlab.com") {
+        let anchor = if a == b { format!("L{a}") } else { format!("L{a}-{b}") };
+        Some(format!("https://gitlab.com/{path}/-/blob/{rev}/{rel}#{anchor}"))
+    } else if known("bitbucket.org") {
+        let anchor = if a == b { format!("lines-{a}") } else { format!("lines-{a}:{b}") };
+        Some(format!("https://bitbucket.org/{path}/src/{rev}/{rel}#{anchor}"))
+    } else {
+        None
+    }
+}
+
 /// Files a commit changed: (status letter, path).
 pub fn commit_files(root: &Path, hash: &str) -> Vec<(char, String)> {
     run(root, &["show", "--name-status", "--format=", "--no-renames", hash])
@@ -1285,6 +1315,27 @@ fn toast(widget: &impl IsA<gtk::Widget>, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn web_links_for_common_remotes() {
+        assert_eq!(
+            web_link("git@github.com-personal:me/fern.git", "abc", "src/main.rs", (3, 3)).unwrap(),
+            "https://github.com/me/fern/blob/abc/src/main.rs#L3"
+        );
+        assert_eq!(
+            web_link("https://github.com/me/fern.git", "abc", "a.rs", (3, 9)).unwrap(),
+            "https://github.com/me/fern/blob/abc/a.rs#L3-L9"
+        );
+        assert_eq!(
+            web_link("ssh://git@gitlab.com:22/group/sub/proj.git", "abc", "a.rs", (1, 2)).unwrap(),
+            "https://gitlab.com/group/sub/proj/-/blob/abc/a.rs#L1-2"
+        );
+        assert_eq!(
+            web_link("https://user@bitbucket.org/team/repo", "abc", "a.rs", (5, 5)).unwrap(),
+            "https://bitbucket.org/team/repo/src/abc/a.rs#lines-5"
+        );
+        assert_eq!(web_link("git@example.com:x/y.git", "abc", "a.rs", (1, 1)), None);
+    }
 
     #[test]
     fn file_log_follows_renames() {
