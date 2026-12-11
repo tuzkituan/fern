@@ -196,6 +196,7 @@ const CSS: &str = "
 .fern-statusbar button { padding: 0 8px; min-height: 22px; border-radius: 4px; font-weight: normal; }
 .fern-findbar { padding: 6px; background-color: var(--fern-bg); border-bottom: 1px solid var(--fern-line); }
 .fern-minimap { border-left: 1px solid var(--fern-line); }
+.fern-conflict-actions button { min-height: 0; padding: 0 6px; font-size: 0.85em; }
 .fern-overview { border-left: 1px solid var(--fern-line); }
 .fern-tabbar, .fern-tabbar > revealer > box { background-color: var(--fern-bg); box-shadow: inset 0 -1px var(--fern-line); }
 .fern-diff-left { border-right: 1px solid var(--fern-line); }

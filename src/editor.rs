@@ -53,6 +53,7 @@ pub struct Editor {
     /// Runs before `goto` moves the caret, for Go Back.
     pub on_jump: RefCell<Option<Rc<dyn Fn()>>>,
     pub smart: crate::smart_select::State,
+    pub conflicts: crate::conflicts::State,
 }
 
 impl std::ops::Deref for Editor {
@@ -142,6 +143,7 @@ impl Editor {
             link: Cell::new(None),
             on_jump: RefCell::default(),
             smart: Default::default(),
+            conflicts: Default::default(),
         });
         editor.find.connect(&editor);
 
@@ -235,6 +237,7 @@ impl Editor {
 
         crate::intel::install(&editor, &vadj);
         crate::editor_git::install(&editor);
+        crate::conflicts::install(&editor);
         let weak = Rc::downgrade(&editor);
         vadj.connect_value_changed(move |_| {
             if let Some(e) = weak.upgrade()

@@ -2,6 +2,7 @@
 #![allow(clippy::type_complexity)]
 
 mod colors;
+mod conflicts;
 mod dap;
 mod debug;
 mod diff;
