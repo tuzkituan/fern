@@ -1,4 +1,5 @@
-//! Quick open (Ctrl+P), command palette (`>` prefix) and go to line (`:` prefix).
+//! Quick open (Ctrl+P), command palette (`>` prefix), go to line (`:`), and
+//! the symbol pickers (`@` this file, `#` workspace).
 
 use adw::prelude::*;
 use gtk::glib;
@@ -73,7 +74,7 @@ pub fn show(
 ) {
     let dialog = adw::Dialog::builder().content_width(640).content_height(440).build();
     let entry = gtk::SearchEntry::builder().text(initial).hexpand(true).build();
-    entry.set_placeholder_text(Some("Search files by name  (> commands, : line)"));
+    entry.set_placeholder_text(Some("Search files by name  (> commands, : line, @ symbol, # workspace symbol)"));
     let list = gtk::ListBox::new();
     list.add_css_class("navigation-sidebar");
     let scrolled = gtk::ScrolledWindow::builder()
@@ -96,7 +97,22 @@ pub fn show(
     let update = {
         let list = list.clone();
         let items = items.clone();
+        let (dialog, window) = (dialog.clone(), window.clone());
         move |query: &str| {
+            // `@` and `#` hand over to the symbol pickers, as in VS Code.
+            let picker = match query {
+                "@" => Some("goto-symbol"),
+                "#" => Some("workspace-symbols"),
+                _ => None,
+            };
+            if let Some(action) = picker {
+                dialog.close();
+                let window = window.clone();
+                glib::idle_add_local_once(move || {
+                    let _ = WidgetExt::activate_action(&window, &format!("win.{action}"), None);
+                });
+                return;
+            }
             list.remove_all();
             let mut new_items = Vec::new();
             if let Some(q) = query.strip_prefix('>') {
