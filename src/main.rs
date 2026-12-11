@@ -13,6 +13,7 @@ mod editor_git;
 mod explorer;
 mod extensions;
 mod extensions_view;
+mod file_icons;
 mod folding;
 mod git;
 mod intel;

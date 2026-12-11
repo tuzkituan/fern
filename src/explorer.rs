@@ -50,13 +50,46 @@ fn row_path(item: Option<glib::Object>) -> Option<PathBuf> {
     item?.downcast::<gtk::TreeListRow>().ok()?.item()?.downcast::<gio::File>().ok()?.path()
 }
 
+/// A bundled icon by its Material Icon Theme name.
+fn bundled(id: &'static str) -> gio::Icon {
+    thread_local! {
+        static CACHE: RefCell<HashMap<&'static str, gio::Icon>> = RefCell::default();
+    }
+    CACHE.with_borrow_mut(|cache| {
+        cache
+            .entry(id)
+            .or_insert_with(|| {
+                let svg = crate::file_icons::SVGS.iter().find(|(n, _)| *n == id).map_or(&[][..], |(_, b)| *b);
+                gio::BytesIcon::new(&glib::Bytes::from_static(svg)).upcast()
+            })
+            .clone()
+    })
+}
+
+/// The icon name for a file called `name`: by whole name, then by its
+/// longest known extension ("x.g.dart" tries "g.dart" before "dart").
+pub fn file_icon_id(name: &str) -> &'static str {
+    let name = name.to_lowercase();
+    if let Some(id) = crate::file_icons::by_name(&name) {
+        return id;
+    }
+    name.char_indices()
+        .filter(|&(i, c)| c == '.' && i > 0)
+        .find_map(|(i, _)| crate::file_icons::by_extension(&name[i + 1..]))
+        .unwrap_or(crate::file_icons::FILE)
+}
+
+pub fn folder_icon(path: &Path, open: bool) -> gio::Icon {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let (closed, opened) = crate::file_icons::folder(&name).unwrap_or(crate::file_icons::FOLDER);
+    bundled(if open { opened } else { closed })
+}
+
 pub fn icon_for(path: &Path) -> gio::Icon {
     if path.is_dir() {
-        return gio::ThemedIcon::new("folder-symbolic").upcast();
+        return folder_icon(path, false);
     }
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-    let (ctype, _) = gio::content_type_guess(name.as_deref(), None);
-    gio::content_type_get_symbolic_icon(&ctype)
+    bundled(file_icon_id(&path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))
 }
 
 impl Explorer {
@@ -251,7 +284,21 @@ impl Explorer {
             let icon = hbox.first_child().and_downcast::<gtk::Image>().unwrap();
             let label = icon.next_sibling().and_downcast::<gtk::Label>().unwrap();
             if let Some(path) = row.item().and_downcast::<gio::File>().and_then(|f| f.path()) {
-                icon.set_from_gicon(&icon_for(&path));
+                // Folders show their open icon while expanded.
+                let old: Option<(glib::WeakRef<gtk::TreeListRow>, glib::SignalHandlerId)> = unsafe { icon.steal_data("fern-expanded") };
+                if let Some((r, id)) = old
+                    && let Some(r) = r.upgrade()
+                {
+                    r.disconnect(id);
+                }
+                if row.is_expandable() {
+                    icon.set_from_gicon(&folder_icon(&path, row.is_expanded()));
+                    let (i, p) = (icon.clone(), path.clone());
+                    let id = row.connect_expanded_notify(move |r| i.set_from_gicon(&folder_icon(&p, r.is_expanded())));
+                    unsafe { icon.set_data("fern-expanded", (row.downgrade(), id)) };
+                } else {
+                    icon.set_from_gicon(&icon_for(&path));
+                }
                 label.set_label(&path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
                 let rel = root_cell.borrow().as_ref().and_then(|r| path.strip_prefix(r).ok().map(|p| p.to_path_buf()));
                 let _ = rel;
@@ -566,4 +613,18 @@ fn decorate(hbox: &gtk::Box, path: &Path, git: &HashMap<PathBuf, char>) {
     label.add_css_class(class);
     letter.add_css_class(class);
     letter.set_label(&status.map(|c| c.to_string()).unwrap_or_default());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_icons_by_name_then_longest_extension() {
+        assert_eq!(file_icon_id("main.dart"), "dart");
+        assert_eq!(file_icon_id("contacts.g.dart"), crate::file_icons::by_extension("g.dart").unwrap());
+        assert_eq!(file_icon_id(".gitignore"), "git");
+        assert_eq!(file_icon_id("Cargo.toml"), "rust");
+        assert_eq!(file_icon_id("noext"), crate::file_icons::FILE);
+    }
 }
