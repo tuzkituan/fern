@@ -538,6 +538,11 @@ impl ScmPanel {
             sync.append(Some(label), Some(&format!("scm.{action}")));
         }
         menu.append_section(None, &sync);
+        let commit_menu = gio::Menu::new();
+        for (label, action) in [("Commit (Amend)", "commit-amend"), ("Commit & Push", "commit-push"), ("Undo Last Commit", "undo-commit")] {
+            commit_menu.append(Some(label), Some(&format!("scm.{action}")));
+        }
+        menu.append_section(None, &commit_menu);
         let changes = gio::Menu::new();
         for (label, action) in [("Stage All Changes", "stage-all"), ("Unstage All Changes", "unstage-all"), ("Discard All Changes", "discard-all")] {
             changes.append(Some(label), Some(&format!("scm.{action}")));
@@ -559,7 +564,10 @@ impl ScmPanel {
         panel.more.replace(Some(more.clone()));
 
         let group = gio::SimpleActionGroup::new();
-        for name in ["sync", "pull", "push", "fetch", "stage-all", "unstage-all", "discard-all", "stash", "stash-untracked", "stash-pop", "stash-apply"] {
+        for name in [
+            "sync", "pull", "push", "fetch", "stage-all", "unstage-all", "discard-all", "stash", "stash-untracked", "stash-pop",
+            "stash-apply", "commit-amend", "commit-push", "undo-commit",
+        ] {
             let a = gio::SimpleAction::new(name, None);
             let w = Rc::downgrade(&panel);
             a.connect_activate(move |_, _| {
@@ -947,6 +955,26 @@ impl ScmPanel {
                 });
                 return;
             }
+            "commit-amend" => return self.commit_with(true, false),
+            "commit-push" => return self.commit_with(false, true),
+            "undo-commit" => {
+                // The message comes back for editing, as in VS Code.
+                let msg = run(&root, &["log", "-1", "--format=%B"]).unwrap_or_default();
+                let w = self.weak();
+                glib::spawn_future_local(async move {
+                    let r = gio::spawn_blocking(move || run(&root, &["reset", "--soft", "HEAD~1"])).await.unwrap_or_else(|_| Err("git failed".into()));
+                    let Some(p) = w.upgrade() else { return };
+                    match r {
+                        Ok(_) => {
+                            p.message.buffer().set_text(msg.trim_end());
+                            toast(&p.widget, "Last commit undone; its changes are staged");
+                        }
+                        Err(e) => toast(&p.widget, &e),
+                    }
+                    p.refresh();
+                });
+                return;
+            }
             "stage-all" => vec!["add", "-A"],
             "unstage-all" => vec!["reset", "-q"],
             "discard-all" => {
@@ -981,15 +1009,21 @@ impl ScmPanel {
     }
 
     fn commit(&self) {
+        self.commit_with(false, false);
+    }
+
+    /// `amend`: fold into the last commit (an empty message keeps its own,
+    /// and nothing staged just rewords it). `push`: push once committed.
+    fn commit_with(&self, amend: bool, push: bool) {
         let Some(st) = self.status.borrow().clone() else { return };
         let buffer = self.message.buffer();
         let msg = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).trim().to_string();
-        if msg.is_empty() {
+        if msg.is_empty() && !amend {
             toast(&self.widget, "Enter a commit message");
             self.message.grab_focus();
             return;
         }
-        if st.staged.is_empty() && st.unstaged.is_empty() {
+        if st.staged.is_empty() && st.unstaged.is_empty() && !amend {
             toast(&self.widget, "Nothing to commit");
             return;
         }
@@ -1006,7 +1040,16 @@ impl ScmPanel {
                     if stage_all {
                         run(&root, &["add", "-A"])?;
                     }
-                    run(&root, &["commit", "-q", "-m", &msg])
+                    let mut args = vec!["commit", "-q"];
+                    if amend {
+                        args.push("--amend");
+                    }
+                    if msg.is_empty() {
+                        args.push("--no-edit");
+                    } else {
+                        args.extend(["-m", &msg]);
+                    }
+                    run(&root, &args)
                 })
                 .await
                 .unwrap_or_else(|_| Err("git failed".into()));
@@ -1015,14 +1058,18 @@ impl ScmPanel {
                 match r {
                     Ok(_) => {
                         buffer.set_text("");
-                        toast(&p.widget, "Committed");
+                        if push {
+                            p.action("push");
+                            return;
+                        }
+                        toast(&p.widget, if amend { "Amended" } else { "Committed" });
                     }
                     Err(e) => toast(&p.widget, &e),
                 }
                 p.refresh();
             });
         };
-        if self.status.borrow().as_ref().is_some_and(|s| s.staged.is_empty()) {
+        if !amend && self.status.borrow().as_ref().is_some_and(|s| s.staged.is_empty()) {
             let dialog = adw::AlertDialog::new(
                 Some("There are no staged changes"),
                 Some("Stage all your changes and commit them directly?"),
