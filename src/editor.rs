@@ -54,6 +54,7 @@ pub struct Editor {
     pub on_jump: RefCell<Option<Rc<dyn Fn()>>>,
     pub smart: crate::smart_select::State,
     pub conflicts: crate::conflicts::State,
+    pub runnables: crate::runnables::State,
 }
 
 impl std::ops::Deref for Editor {
@@ -144,6 +145,7 @@ impl Editor {
             on_jump: RefCell::default(),
             smart: Default::default(),
             conflicts: Default::default(),
+            runnables: Default::default(),
         });
         editor.find.connect(&editor);
 
@@ -238,6 +240,7 @@ impl Editor {
         crate::intel::install(&editor, &vadj);
         crate::editor_git::install(&editor);
         crate::conflicts::install(&editor);
+        crate::runnables::install(&editor);
         let weak = Rc::downgrade(&editor);
         vadj.connect_value_changed(move |_| {
             if let Some(e) = weak.upgrade()

@@ -2262,6 +2262,12 @@ impl Workbench {
     fn add_editor(self: &Rc<Self>, editor: Rc<Editor>) {
         editor.set_scheme(&self.scheme_id());
         let w = Rc::downgrade(self);
+        editor.runnables.on_run.replace(Some(Rc::new(move |e, r| {
+            if let Some(wb) = w.upgrade() {
+                wb.run_runnable(e, r);
+            }
+        })));
+        let w = Rc::downgrade(self);
         let ew = Rc::downgrade(&editor);
         editor.on_jump.replace(Some(Rc::new(move || {
             if let (Some(wb), Some(e)) = (w.upgrade(), ew.upgrade()) {
@@ -2980,6 +2986,71 @@ impl Workbench {
             };
             wb.toast(&msg);
         });
+    }
+
+    /// A gutter play mark: runs the test (or group) in a terminal, or offers
+    /// Run and Debug for `main()`.
+    fn run_runnable(self: &Rc<Self>, e: &Rc<Editor>, r: &crate::runnables::Runnable) {
+        use crate::runnables::{package_dir, shell_quote, Kind};
+        use crate::tasks::{Group, Task};
+        let Some(path) = e.path.borrow().clone() else { return };
+        let lang = e.source_language_id().unwrap_or_default();
+        let marker = if lang == "rust" { "Cargo.toml" } else { "pubspec.yaml" };
+        let Some(dir) = package_dir(&path, marker) else {
+            self.toast(&format!("No {marker} above this file"));
+            return;
+        };
+        let rel = path.strip_prefix(&dir).unwrap_or(&path).to_string_lossy().into_owned();
+        let cd = format!("cd {} && ", shell_quote(&dir.to_string_lossy()));
+        let tool = if std::fs::read_to_string(dir.join("pubspec.yaml")).is_ok_and(|p| p.contains("sdk: flutter")) { "flutter" } else { "dart" };
+        let task = |label: String, cmd: String, group| Task { label, command: format!("{cd}{cmd}"), group, default: false };
+        let task = match (lang.as_str(), &r.kind) {
+            ("rust", Kind::Test(name)) => task(format!("cargo test {name}"), format!("cargo test {}", shell_quote(name)), Group::Test),
+            ("rust", Kind::Main) => task("cargo run".into(), "cargo run".into(), Group::Other),
+            (_, Kind::Test(name)) => task(
+                format!("test: {name}"),
+                format!("{tool} test {} --plain-name {}", shell_quote(&rel), shell_quote(name)),
+                Group::Test,
+            ),
+            (_, Kind::Main) if rel.ends_with("_test.dart") => {
+                task(format!("{tool} test {rel}"), format!("{tool} test {}", shell_quote(&rel)), Group::Test)
+            }
+            (_, Kind::Main) => {
+                self.offer_run_debug(e, r.line);
+                return;
+            }
+        };
+        self.run_task(task);
+    }
+
+    /// Run or Debug, beside `main()`'s play mark, through the project's runner.
+    fn offer_run_debug(self: &Rc<Self>, e: &Rc<Editor>, line: u32) {
+        let Some(it) = e.buffer.iter_at_line(line as i32) else { return };
+        let (y, h) = e.view.line_yrange(&it);
+        let (_, wy) = e.view.buffer_to_window_coords(gtk::TextWindowType::Widget, 0, y);
+        let pop = gtk::Popover::new();
+        pop.set_parent(&e.view);
+        pop.set_position(gtk::PositionType::Right);
+        pop.set_pointing_to(Some(&gtk::gdk::Rectangle::new(0, wy, 1, h)));
+        let bx = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        for (label, action) in [("Run", "run-app"), ("Debug", "debug-continue")] {
+            let b = gtk::Button::builder().label(label).build();
+            b.add_css_class("flat");
+            let (w, p) = (Rc::downgrade(self), pop.clone());
+            b.connect_clicked(move |_| {
+                p.popdown();
+                if let Some(wb) = w.upgrade() {
+                    wb.run_action(action);
+                }
+            });
+            bx.append(&b);
+        }
+        pop.set_child(Some(&bx));
+        pop.connect_closed(|p| {
+            let p = p.clone();
+            glib::idle_add_local_once(move || p.unparent());
+        });
+        pop.popup();
     }
 
     fn rebuild_problems(&self) {

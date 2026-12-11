@@ -27,6 +27,7 @@ mod outline;
 mod palette;
 mod search;
 mod runbar;
+mod runnables;
 mod scroll_lock;
 mod settings;
 mod settings_page;
