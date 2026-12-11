@@ -304,6 +304,8 @@ pub struct DiffView {
     pub root: gtk::Box,
     pub key: (PathBuf, bool),
     buffers: [sourceview5::Buffer; 2],
+    /// The right side's view, and for each line of its file, its row.
+    right: (sourceview5::View, Vec<usize>),
 }
 
 impl DiffView {
@@ -438,7 +440,24 @@ impl DiffView {
             });
         }
         
-        Rc::new(DiffView { root, key: (path.to_path_buf(), staged), buffers: [lb, rb] })
+        let right_view = rs.child().and_downcast::<sourceview5::View>().unwrap();
+        let rows = rk.iter().enumerate().filter(|(_, k)| **k != Side::Filler).map(|(i, _)| i).collect();
+        Rc::new(DiffView { root, key: (path.to_path_buf(), staged), buffers: [lb, rb], right: (right_view, rows) })
+    }
+
+    /// Puts the caret on line `line` (from 0) of the right side's file and
+    /// scrolls it to the middle, once the view has a size.
+    pub fn reveal(&self, line: usize) {
+        let (view, rows) = &self.right;
+        let Some(&row) = rows.get(line).or(rows.last()) else { return };
+        let (view, buffer) = (view.clone(), self.buffers[1].clone());
+        // After the jump to the first change, which is also deferred.
+        glib::timeout_add_local_once(std::time::Duration::from_millis(50), move || {
+            if let Some(mut it) = buffer.iter_at_line(row as i32) {
+                buffer.place_cursor(&it);
+                view.scroll_to_iter(&mut it, 0.0, true, 0.0, 0.5);
+            }
+        });
     }
 
     pub fn set_scheme(&self, id: &str) {

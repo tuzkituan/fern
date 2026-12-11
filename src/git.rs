@@ -112,6 +112,11 @@ pub struct BlameLine {
     pub summary: String,
     /// Not committed yet (edited or new lines).
     pub uncommitted: bool,
+    /// The commit that last changed the line.
+    pub hash: String,
+    /// The file's path and the line's number (from 0) in that commit.
+    pub path: String,
+    pub orig_line: usize,
 }
 
 /// Who last changed each line of `contents` (the editor's text, which may
@@ -125,30 +130,45 @@ pub fn blame_at(root: &Path, rev: &str, rel: &str) -> Result<Vec<BlameLine>, Str
     run(root, &["blame", "--porcelain", rev, "--", rel]).map(|o| parse_blame(&o))
 }
 
+impl BlameLine {
+    fn empty() -> BlameLine {
+        BlameLine {
+            author: String::new(),
+            mail: String::new(),
+            time: 0,
+            summary: String::new(),
+            uncommitted: false,
+            hash: String::new(),
+            path: String::new(),
+            orig_line: 0,
+        }
+    }
+}
+
 pub fn parse_blame(out: &str) -> Vec<BlameLine> {
     let mut commits: std::collections::HashMap<String, BlameLine> = Default::default();
     let mut lines: Vec<(usize, BlameLine)> = Vec::new();
     let mut cur: Option<(String, usize)> = None;
+    // Final line -> line in the blamed commit (it differs per line, not per commit).
+    let mut orig: std::collections::HashMap<usize, usize> = Default::default();
     for l in out.lines() {
         if l.starts_with('\t') {
             if let Some((sha, n)) = &cur
                 && let Some(c) = commits.get(sha) {
-                    lines.push((*n, c.clone()));
+                    let mut b = c.clone();
+                    b.orig_line = orig.get(n).copied().unwrap_or(*n);
+                    lines.push((*n, b));
                 }
             continue;
         }
         let mut parts = l.split(' ');
         let first = parts.next().unwrap_or("");
         if first.len() == 40 && first.chars().all(|c| c.is_ascii_hexdigit()) {
-            let final_line: usize = parts.nth(1).and_then(|n| n.parse().ok()).unwrap_or(1);
+            let orig_line: usize = parts.next().and_then(|n| n.parse().ok()).unwrap_or(1);
+            let final_line: usize = parts.next().and_then(|n| n.parse().ok()).unwrap_or(1);
             let uncommitted = first.chars().all(|c| c == '0');
-            commits.entry(first.to_string()).or_insert_with(|| BlameLine {
-                author: String::new(),
-                mail: String::new(),
-                time: 0,
-                summary: String::new(),
-                uncommitted,
-            });
+            commits.entry(first.to_string()).or_insert_with(|| BlameLine { hash: first.to_string(), uncommitted, ..BlameLine::empty() });
+            orig.insert(final_line.saturating_sub(1), orig_line.saturating_sub(1));
             cur = Some((first.to_string(), final_line.saturating_sub(1)));
             continue;
         }
@@ -160,6 +180,7 @@ pub fn parse_blame(out: &str) -> Vec<BlameLine> {
             "author-mail" => c.mail = rest.trim_matches(|ch| ch == '<' || ch == '>').to_string(),
             "author-time" => c.time = rest.parse().unwrap_or(0),
             "summary" => c.summary = rest.to_string(),
+            "filename" => c.path = rest.to_string(),
             _ => {}
         }
     }
@@ -169,7 +190,7 @@ pub fn parse_blame(out: &str) -> Vec<BlameLine> {
         out[i] = Some(b);
     }
     out.into_iter()
-        .map(|b| b.unwrap_or(BlameLine { author: String::new(), mail: String::new(), time: 0, summary: String::new(), uncommitted: true }))
+        .map(|b| b.unwrap_or(BlameLine { uncommitted: true, ..BlameLine::empty() }))
         .collect()
 }
 
@@ -283,6 +304,30 @@ pub fn web_link(remote: &str, rev: &str, rel: &str, lines: (u32, u32)) -> Option
     } else {
         None
     }
+}
+
+/// The commits that changed line `line` (from 1) of `rel`, newest first:
+/// (hash, author, relative date, subject).
+pub fn line_log(root: &Path, rel: &str, line: usize) -> Vec<(String, String, String, String)> {
+    let range = format!("-L{line},{line}:{rel}");
+    run(root, &["log", "-s", "-100", &range, "--format=%x1e%H%x1f%an%x1f%ar%x1f%s"])
+        .unwrap_or_default()
+        .split('\x1e')
+        .filter_map(|rec| {
+            let mut p = rec.lines().next()?.split('\x1f');
+            Some((p.next()?.into(), p.next()?.into(), p.next()?.into(), p.next()?.into()))
+        })
+        .collect()
+}
+
+/// Branches (local and remote) and tags, for comparing against.
+pub fn refs(root: &Path) -> Vec<String> {
+    run(root, &["for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes", "refs/tags"])
+        .unwrap_or_default()
+        .lines()
+        .filter(|r| !r.ends_with("/HEAD"))
+        .map(String::from)
+        .collect()
 }
 
 /// Files a commit changed: (status letter, path).
@@ -1352,7 +1397,7 @@ mod tests {
         let sha = "a".repeat(40);
         let zero = "0".repeat(40);
         let out = format!(
-            "{sha} 1 1 2\nauthor Tuan\nauthor-mail <t@x>\nauthor-time 1000\nsummary First\nfilename f\n\tline one\n{sha} 2 2\n\tline two\n{zero} 3 3 1\nauthor Not Committed Yet\nauthor-mail <not.committed.yet>\nauthor-time 2000\nsummary Version of f from -\n\tnew line\n"
+            "{sha} 5 1 2\nauthor Tuan\nauthor-mail <t@x>\nauthor-time 1000\nsummary First\nfilename f\n\tline one\n{sha} 7 2\n\tline two\n{zero} 3 3 1\nauthor Not Committed Yet\nauthor-mail <not.committed.yet>\nauthor-time 2000\nsummary Version of f from -\n\tnew line\n"
         );
         let b = parse_blame(&out);
         assert_eq!(b.len(), 3);
@@ -1360,6 +1405,7 @@ mod tests {
         assert_eq!(b[1].summary, "First");
         assert_eq!(b[0].mail, "t@x");
         assert!(b[2].uncommitted && !b[0].uncommitted);
+        assert_eq!((b[0].hash.as_str(), b[0].path.as_str(), b[0].orig_line, b[1].orig_line), (sha.as_str(), "f", 4, 6));
         assert_eq!(relative_time(30), "now");
         assert_eq!(relative_time(3 * 86_400), "3 days ago");
         assert_eq!(relative_time(3600), "1 hour ago");

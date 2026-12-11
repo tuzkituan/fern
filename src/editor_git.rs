@@ -1,12 +1,15 @@
 //! Git in the editor itself: inline blame on the caret line ("You, 3 days
-//! ago • message", as GitLens shows it) and the change peek a click on a
-//! change bar opens, with Stage and Revert for that one change.
+//! ago • message", as GitLens shows it), the whole file's blame in the
+//! gutter (Toggle File Blame), and the change peek a click on a change bar
+//! opens, with Stage and Revert for that one change.
 
 use crate::diff::Hunk;
 use crate::editor::Editor;
 use crate::git::{self, BlameLine};
 use adw::prelude::*;
-use gtk::{gio, glib};
+use gtk::subclass::prelude::*;
+use gtk::{gdk, gio, glib};
+use sourceview5::subclass::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -22,6 +25,8 @@ pub struct State {
     generation: Cell<u32>,
     /// Something changed in the repository (staged a change): refresh SCM.
     pub on_repo_changed: RefCell<Option<Rc<dyn Fn()>>>,
+    /// Toggle File Blame: author and date beside every line.
+    gutter: BlameGutter,
 }
 
 impl State {
@@ -33,8 +38,102 @@ impl State {
             on: Cell::new(true),
             generation: Cell::new(0),
             on_repo_changed: RefCell::default(),
+            gutter: BlameGutter::default(),
         }
     }
+
+    /// The blame of line `line` (from 0), once known.
+    pub fn line(&self, line: usize) -> Option<BlameLine> {
+        self.lines.borrow().get(line).cloned()
+    }
+}
+
+/// "Tuan, 3 days ago" at the first line of each run of lines from one
+/// commit; the lines after it are blank.
+pub fn gutter_texts(lines: &[BlameLine], me: &str) -> Vec<String> {
+    let mut out = Vec::with_capacity(lines.len());
+    let mut prev: Option<&str> = None;
+    for b in lines {
+        let key = if b.uncommitted { "" } else { b.hash.as_str() };
+        out.push(if prev == Some(key) { String::new() } else { describe_line(b, me).0 });
+        prev = Some(key);
+    }
+    out
+}
+
+mod imp {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct BlameGutter {
+        pub texts: RefCell<Vec<String>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for BlameGutter {
+        const NAME: &'static str = "FernBlameGutter";
+        type Type = super::BlameGutter;
+        type ParentType = sourceview5::GutterRenderer;
+    }
+
+    impl ObjectImpl for BlameGutter {}
+    impl WidgetImpl for BlameGutter {}
+
+    impl GutterRendererImpl for BlameGutter {
+        fn snapshot_line(&self, snapshot: &gtk::Snapshot, lines: &sourceview5::GutterLines, line: u32) {
+            let texts = self.texts.borrow();
+            let Some(text) = texts.get(line as usize).filter(|t| !t.is_empty()) else { return };
+            let obj = self.obj();
+            let layout = obj.create_pango_layout(Some(text));
+            layout.set_width(((obj.width() - 16).max(0)) * gtk::pango::SCALE);
+            layout.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            let (y, h) = lines.line_yrange(line, sourceview5::GutterRendererAlignmentMode::Cell);
+            let th = layout.pixel_size().1;
+            let c = obj.color();
+            snapshot.save();
+            snapshot.translate(&gtk::graphene::Point::new(6.0, (y + (h - th) / 2) as f32));
+            snapshot.append_layout(&layout, &gdk::RGBA::new(c.red(), c.green(), c.blue(), 0.5));
+            snapshot.restore();
+        }
+    }
+}
+
+glib::wrapper! {
+    pub struct BlameGutter(ObjectSubclass<imp::BlameGutter>)
+        @extends sourceview5::GutterRenderer, gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl Default for BlameGutter {
+    fn default() -> Self {
+        let g: BlameGutter = glib::Object::new();
+        g.set_visible(false);
+        g
+    }
+}
+
+/// Toggle File Blame.
+pub fn toggle_file_blame(e: &Rc<Editor>) {
+    let g = &e.git.gutter;
+    g.set_visible(!g.is_visible());
+    if g.is_visible() {
+        fill_gutter(e);
+        refresh(e);
+    }
+}
+
+fn fill_gutter(e: &Editor) {
+    let g = &e.git.gutter;
+    if !g.is_visible() {
+        return;
+    }
+    let texts = gutter_texts(&e.git.lines.borrow(), &e.git.me.borrow());
+    // As wide as the longest, within reason.
+    let widest = texts.iter().map(|t| t.chars().count()).max().unwrap_or(0).min(28);
+    let w = g.create_pango_layout(Some(&"M".repeat(widest))).pixel_size().0;
+    g.set_size_request(w + 16, -1);
+    g.imp().texts.replace(texts);
+    g.queue_draw();
 }
 
 fn caret_line(e: &Editor) -> i32 {
@@ -42,6 +141,7 @@ fn caret_line(e: &Editor) -> i32 {
 }
 
 pub fn install(e: &Rc<Editor>) {
+    sourceview5::prelude::ViewExt::gutter(&e.view, gtk::TextWindowType::Left).insert(&e.git.gutter, -100);
     let w = Rc::downgrade(e);
     e.buffer.connect_mark_set(move |b, _, mark| {
         if mark == &b.get_insert()
@@ -90,7 +190,9 @@ pub fn repo_path(path: &std::path::Path) -> Option<(PathBuf, String)> {
 pub fn refresh(e: &Rc<Editor>) {
     if !e.git.on.get() {
         e.view.set_line_ends(crate::view::EndSource::Blame, Vec::new());
-        return;
+        if !e.git.gutter.is_visible() {
+            return;
+        }
     }
     let Some(path) = e.path.borrow().clone() else { return };
     let (s, end) = e.buffer.bounds();
@@ -115,6 +217,7 @@ pub fn refresh(e: &Rc<Editor>) {
         e.git.lines.replace(lines);
         e.git.me.replace(me);
         show(&e);
+        fill_gutter(&e);
     });
 }
 
@@ -337,4 +440,29 @@ fn show_hunk(e: &Rc<Editor>, hunks: &[Hunk], index: usize) {
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(hash: &str) -> BlameLine {
+        BlameLine {
+            author: "Ann".into(),
+            mail: "a@x".into(),
+            time: 0,
+            summary: String::new(),
+            uncommitted: hash.is_empty(),
+            hash: hash.into(),
+            path: String::new(),
+            orig_line: 0,
+        }
+    }
+
+    #[test]
+    fn gutter_names_each_run_once() {
+        let t = gutter_texts(&[line("a"), line("a"), line("b"), line(""), line("")], "me@x");
+        assert!(t[0].starts_with("Ann, ") && t[1].is_empty() && t[2].starts_with("Ann, "));
+        assert_eq!((t[3].as_str(), t[4].as_str()), ("You, now", ""));
+    }
 }

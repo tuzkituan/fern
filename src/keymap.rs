@@ -56,6 +56,7 @@ pub const BINDINGS: &[Binding] = &[
     b("ctrl+shift+f", "show-search", Global),
     b("ctrl+shift+h", "replace-in-files", Global),
     b("ctrl+shift+g", "show-scm", Global),
+    b("shift+alt+,", "git-line-changes-previous", Editor),
     b("ctrl+shift+m", "show-problems", Global),
     b("ctrl+=", "zoom-in", Global),
     b("ctrl+shift+=", "zoom-in", Global),

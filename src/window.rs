@@ -155,6 +155,15 @@ pub const COMMANDS: &[Command] = &[
     Command { title: "Preferences: Color Theme", action: "color-theme" },
     Command { title: "Git: View File History", action: "file-history" },
     Command { title: "Git: Open on Remote", action: "git-open-remote" },
+    Command { title: "Git: Open Line Changes with Previous Revision", action: "git-line-changes-previous" },
+    Command { title: "Git: Open Line Changes with Working File", action: "git-line-changes-working" },
+    Command { title: "Git: Open Changes with Previous Revision", action: "git-file-changes-previous" },
+    Command { title: "Git: Open Changes with Revision…", action: "git-file-changes-revision" },
+    Command { title: "Git: Open Changes with Branch or Tag…", action: "git-file-changes-ref" },
+    Command { title: "Git: Quick Show Line Commit", action: "git-quick-show-line-commit" },
+    Command { title: "Git: Inspect Line Commit Details", action: "git-inspect-line-commit" },
+    Command { title: "Git: View Line History", action: "git-line-history" },
+    Command { title: "Git: Toggle File Blame", action: "git-toggle-file-blame" },
     Command { title: "Git: Copy Remote Link", action: "git-copy-remote-link" },
     Command { title: "Git: Continue Rebase", action: "git-rebase-continue" },
     Command { title: "Git: Abort Rebase", action: "git-rebase-abort" },
@@ -280,6 +289,46 @@ struct StatusBar {
     language: gtk::Label,
     utf8: gtk::Label,
     message: gtk::Label,
+}
+
+/// The Git part of the editor's right-click menu, as GitLens has it.
+fn git_editor_menu() -> gio::Menu {
+    let sub = |sections: &[&[(&str, &str)]]| {
+        let m = gio::Menu::new();
+        for items in sections {
+            let s = gio::Menu::new();
+            for (label, action) in *items {
+                s.append(Some(label), Some(&format!("win.{action}")));
+            }
+            m.append_section(None, &s);
+        }
+        m
+    };
+    let changes = sub(&[
+        &[
+            ("Open Line Changes with Previous Revision", "git-line-changes-previous"),
+            ("Open Line Changes with Working File", "git-line-changes-working"),
+        ],
+        &[
+            ("Open Changes with Previous Revision", "git-file-changes-previous"),
+            ("Open Changes with Revision…", "git-file-changes-revision"),
+            ("Open Changes with Branch or Tag…", "git-file-changes-ref"),
+        ],
+        &[("Quick Show Line Commit", "git-quick-show-line-commit"), ("Inspect Line Commit Details", "git-inspect-line-commit")],
+    ]);
+    let remote = sub(&[&[("Open File on Remote", "git-open-remote"), ("Copy Remote Link", "git-copy-remote-link")]]);
+    let annotations = sub(&[&[("Toggle File Blame", "git-toggle-file-blame")]]);
+    let history = sub(&[&[("View File History", "file-history"), ("View Line History", "git-line-history")]]);
+    let menu = gio::Menu::new();
+    let s = gio::Menu::new();
+    s.append_submenu(Some("Open Changes"), &changes);
+    s.append_submenu(Some("Open on Remote (Web)"), &remote);
+    menu.append_section(None, &s);
+    let s = gio::Menu::new();
+    s.append_submenu(Some("File Annotations"), &annotations);
+    s.append_submenu(Some("File History"), &history);
+    menu.append_section(None, &s);
+    menu
 }
 
 pub struct Workbench {
@@ -1224,6 +1273,9 @@ impl Workbench {
             }
             "file-history" => self.file_history(None),
             "git-open-remote" => self.remote_link(true),
+            n if n.starts_with("git-line-") || n.starts_with("git-file-changes-") || n.ends_with("-line-commit") || n == "git-toggle-file-blame" => {
+                self.git_line_command(n)
+            }
             "git-copy-remote-link" => self.remote_link(false),
             "git-rebase-continue" | "git-rebase-abort" | "git-merge-abort" => {
                 let Some(root) = self.scm.status.borrow().as_ref().map(|s| s.root.clone()) else { return false };
@@ -2298,6 +2350,7 @@ impl Workbench {
 
     fn add_editor(self: &Rc<Self>, editor: Rc<Editor>) {
         editor.set_scheme(&self.scheme_id());
+        editor.view.set_extra_menu(Some(&git_editor_menu()));
         let w = Rc::downgrade(self);
         editor.runnables.on_run.replace(Some(Rc::new(move |e, r| {
             if let Some(wb) = w.upgrade() {
@@ -3601,13 +3654,14 @@ impl Workbench {
         palette::pick(&self.window, &format!("Files changed in {short}"), items, move |i| {
             let Some(wb) = w.upgrade() else { return };
             let (st, rel) = files[i].clone();
-            wb.open_commit_diff(&root, &hash, st, &rel, &rel);
+            wb.open_commit_diff(&root, &hash, st, &rel, &rel, None);
         });
     }
 
     /// One file as a commit changed it, in a diff tab. `old` and `new` are
     /// its paths before and after (they differ on a rename).
-    fn open_commit_diff(self: &Rc<Self>, root: &Path, hash: &str, st: char, old: &str, new: &str) {
+    /// `line`: a line (from 0) of the commit's version to scroll to.
+    fn open_commit_diff(self: &Rc<Self>, root: &Path, hash: &str, st: char, old: &str, new: &str, line: Option<usize>) {
         let short = hash[..7.min(hash.len())].to_string();
         let (root, hash, old_rel, rel) = (root.to_path_buf(), hash.to_string(), old.to_string(), new.to_string());
         let w = Rc::downgrade(self);
@@ -3621,24 +3675,184 @@ impl Workbench {
             .await
             .unwrap_or_default();
             let Some(wb) = w.upgrade() else { return };
-            let path = root.join(&rel);
-            let w2 = Rc::downgrade(&wb);
-            let p = path.clone();
             let left = format!("{short}^");
-            let view = DiffView::new(&path, false, &old, &new, (&left, &short), (Some(&left), Some(&hash)), move || {
-                if let Some(wb) = w2.upgrade() {
-                    wb.open_file(&p);
-                }
-            });
-            let page = wb.tabs().append(&view.root);
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            page.set_title(&format!("{name} ({short})"));
-            page.set_tooltip(&glib::markup_escape_text(&path.to_string_lossy()));
-            page.set_icon(Some(&gio::ThemedIcon::new("fern-git-symbolic")));
-            view.set_scheme(&wb.scheme_id());
-            wb.diffs.borrow_mut().push(view);
-            wb.tabs().set_selected_page(&page);
+            wb.show_diff(&root.join(&rel), &old, &new, (&left, &short), (Some(&left), Some(&hash)), &short, line);
         });
+    }
+
+    /// A diff of two texts of `path` in a new tab titled "name (what)".
+    /// `revs` name each side's commit for its blame (None: the working file).
+    #[allow(clippy::too_many_arguments)]
+    fn show_diff(
+        self: &Rc<Self>,
+        path: &Path,
+        old: &str,
+        new: &str,
+        labels: (&str, &str),
+        revs: (Option<&str>, Option<&str>),
+        what: &str,
+        line: Option<usize>,
+    ) {
+        let w = Rc::downgrade(self);
+        let p = path.to_path_buf();
+        let view = DiffView::new(path, false, old, new, labels, revs, move || {
+            if let Some(wb) = w.upgrade() {
+                wb.open_file(&p);
+            }
+        });
+        let page = self.tabs().append(&view.root);
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        page.set_title(&format!("{name} ({what})"));
+        page.set_tooltip(&glib::markup_escape_text(&path.to_string_lossy()));
+        page.set_icon(Some(&gio::ThemedIcon::new("fern-git-symbolic")));
+        view.set_scheme(&self.scheme_id());
+        if let Some(l) = line {
+            view.reveal(l);
+        }
+        self.diffs.borrow_mut().push(view);
+        self.tabs().set_selected_page(&page);
+    }
+
+    /// The open file's repository, path in it and caret line (from 0).
+    fn git_file(self: &Rc<Self>) -> Option<(Rc<Editor>, PathBuf, String, usize)> {
+        let e = self.active_editor()?;
+        let path = e.path.borrow().clone()?;
+        let Some(root) = path.parent().and_then(git::toplevel) else {
+            self.toast("This file is not in a Git repository");
+            return None;
+        };
+        let rel = path.strip_prefix(&root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+        let line = e.cursor().0 as usize;
+        Some((e, root, rel, line))
+    }
+
+    /// The commit that last changed the caret line, from the blame.
+    fn line_commit(self: &Rc<Self>, e: &Editor, line: usize) -> Option<git::BlameLine> {
+        match e.git.line(line) {
+            Some(b) if !b.uncommitted && !b.hash.is_empty() => Some(b),
+            Some(_) => {
+                self.toast("This line has changes that are not committed yet");
+                None
+            }
+            None => {
+                self.toast("Blame is not ready for this file yet");
+                None
+            }
+        }
+    }
+
+    /// `rev`'s version of the open file against its text in the editor.
+    fn diff_with_working(self: &Rc<Self>, rev: String, line: Option<usize>) {
+        let Some((e, root, rel, _)) = self.git_file() else { return };
+        let path = root.join(&rel);
+        let (s, end) = e.buffer.bounds();
+        let working = e.buffer.text(&s, &end, false).to_string();
+        let w = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let (r, spec) = (root.clone(), format!("{rev}:{rel}"));
+            let old = gio::spawn_blocking(move || git::show(&r, &spec)).await.ok().flatten();
+            let Some(wb) = w.upgrade() else { return };
+            let Some(old) = old else {
+                wb.toast(&format!("The file is not in {rev}"));
+                return;
+            };
+            let label = if rev.len() == 40 { rev[..7].to_string() } else { rev.clone() };
+            wb.show_diff(&path, &old, &working, (&label, "Working File"), (Some(&rev), None), &label, line);
+        });
+    }
+
+    /// The editor's Git commands (its right-click menu and the palette).
+    fn git_line_command(self: &Rc<Self>, name: &str) {
+        let Some((e, root, rel, line)) = self.git_file() else { return };
+        match name {
+            "git-line-changes-previous" => {
+                let Some(b) = self.line_commit(&e, line) else { return };
+                self.open_commit_diff(&root, &b.hash, 'M', &b.path, &b.path, Some(b.orig_line));
+            }
+            "git-line-changes-working" => {
+                let Some(b) = self.line_commit(&e, line) else { return };
+                self.diff_with_working(b.hash, Some(line));
+            }
+            "git-file-changes-previous" => {
+                let log = git::file_log(&root, &rel);
+                let Some(c) = log.first() else {
+                    return self.toast("No commits for this file yet");
+                };
+                self.open_commit_diff(&root, &c.hash, c.status, &c.old, &c.new, None);
+            }
+            "git-file-changes-revision" => {
+                let log = git::file_log(&root, &rel);
+                if log.is_empty() {
+                    return self.toast("No commits for this file yet");
+                }
+                let items = log.iter().map(|c| (c.subject.clone(), format!("{}  ·  {}  ·  {}", &c.hash[..7.min(c.hash.len())], c.author, c.date))).collect();
+                let w = Rc::downgrade(self);
+                palette::pick(&self.window, "Select a revision to compare the file with", items, move |i| {
+                    if let Some(wb) = w.upgrade() {
+                        wb.diff_with_working(log[i].hash.clone(), None);
+                    }
+                });
+            }
+            "git-file-changes-ref" => {
+                let refs = git::refs(&root);
+                let items = refs.iter().map(|r| (r.clone(), String::new())).collect();
+                let w = Rc::downgrade(self);
+                palette::pick(&self.window, "Select a branch or tag to compare the file with", items, move |i| {
+                    if let Some(wb) = w.upgrade() {
+                        wb.diff_with_working(refs[i].clone(), None);
+                    }
+                });
+            }
+            "git-quick-show-line-commit" => {
+                let Some(b) = self.line_commit(&e, line) else { return };
+                let msg = git::run(&root, &["log", "-1", "--format=%B", &b.hash]).unwrap_or_default();
+                let me = git::run(&root, &["config", "user.email"]).unwrap_or_default();
+                let (who, _) = crate::editor_git::describe_line(&b, me.trim());
+                let short = b.hash[..7].to_string();
+                let dialog = adw::AlertDialog::new(Some(&format!("{short}  ·  {who}")), Some(msg.trim_end()));
+                dialog.add_responses(&[("copy", "Copy Hash"), ("files", "Show Files"), ("changes", "Open Changes"), ("close", "Close")]);
+                dialog.set_default_response(Some("close"));
+                dialog.set_close_response("close");
+                let w = Rc::downgrade(self);
+                dialog.connect_response(None, move |_, resp| {
+                    let Some(wb) = w.upgrade() else { return };
+                    match resp {
+                        "copy" => {
+                            wb.window.clipboard().set_text(&b.hash);
+                            wb.toast(&format!("Copied {short}"));
+                        }
+                        "files" => wb.open_commit(&root, &b.hash, &b.summary),
+                        "changes" => wb.open_commit_diff(&root, &b.hash, 'M', &b.path, &b.path, Some(b.orig_line)),
+                        _ => {}
+                    }
+                });
+                dialog.present(Some(&self.window));
+            }
+            "git-inspect-line-commit" => {
+                let Some(b) = self.line_commit(&e, line) else { return };
+                self.open_commit(&root, &b.hash, &b.summary);
+            }
+            "git-line-history" => {
+                let w = Rc::downgrade(self);
+                glib::spawn_future_local(async move {
+                    let (r, f) = (root.clone(), rel.clone());
+                    let log = gio::spawn_blocking(move || git::line_log(&r, &f, line + 1)).await.unwrap_or_default();
+                    let Some(wb) = w.upgrade() else { return };
+                    if log.is_empty() {
+                        return wb.toast("No commits for this line yet");
+                    }
+                    let items = log.iter().map(|(h, a, d, s)| (s.clone(), format!("{}  ·  {a}  ·  {d}", &h[..7.min(h.len())]))).collect();
+                    let w = Rc::downgrade(&wb);
+                    palette::pick(&wb.window, &format!("History of line {}", line + 1), items, move |i| {
+                        if let Some(wb) = w.upgrade() {
+                            wb.open_commit_diff(&root, &log[i].0, 'M', &rel, &rel, None);
+                        }
+                    });
+                });
+            }
+            "git-toggle-file-blame" => crate::editor_git::toggle_file_blame(&e),
+            _ => {}
+        }
     }
 
     /// Git: Open on Remote / Copy Remote Link: the file and selected lines
@@ -3706,7 +3920,7 @@ impl Workbench {
             palette::pick(&wb.window, &format!("History of {name}"), items, move |i| {
                 if let Some(wb) = w.upgrade() {
                     let c = &log[i];
-                    wb.open_commit_diff(&root, &c.hash, c.status, &c.old, &c.new);
+                    wb.open_commit_diff(&root, &c.hash, c.status, &c.old, &c.new, None);
                 }
             });
         });
