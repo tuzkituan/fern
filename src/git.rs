@@ -385,6 +385,8 @@ pub struct ScmPanel {
     commits: gtk::ListBox,
     commits_box: gtk::Box,
     commit_ids: RefCell<Vec<(String, String)>>,
+    /// Collapsed sections: true for Staged Changes, false for Changes.
+    collapsed: RefCell<Vec<bool>>,
 }
 
 impl ScmPanel {
@@ -516,6 +518,7 @@ impl ScmPanel {
             commits: commits.clone(),
             commits_box: commits_box.clone(),
             commit_ids: RefCell::default(),
+            collapsed: RefCell::default(),
         });
         panel.me.replace(Rc::downgrade(&panel));
 
@@ -730,6 +733,9 @@ impl ScmPanel {
             }
             list.append(&self.section(title, changes.len(), staged));
             rows.push(None);
+            if self.collapsed.borrow().contains(&staged) {
+                continue;
+            }
             for c in changes {
                 list.append(&self.change_row(c, staged));
                 rows.push(Some((c.path.clone(), staged, c.status)));
@@ -740,6 +746,29 @@ impl ScmPanel {
 
     fn section(&self, title: &str, count: usize, staged: bool) -> gtk::ListBoxRow {
         let hbox = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        let collapsed = self.collapsed.borrow().contains(&staged);
+        let chevron = gtk::Image::from_icon_name(if collapsed { "pan-end-symbolic" } else { "pan-down-symbolic" });
+        hbox.append(&chevron);
+        // A click on the header (not its buttons) folds the section.
+        let click = gtk::GestureClick::new();
+        let w = self.weak();
+        click.connect_released(move |_, _, _, _| {
+            let Some(p) = w.upgrade() else { return };
+            {
+                let mut c = p.collapsed.borrow_mut();
+                match c.iter().position(|s| *s == staged) {
+                    Some(i) => {
+                        c.remove(i);
+                    }
+                    None => c.push(staged),
+                }
+            }
+            let st = p.status.borrow().clone();
+            if let Some(st) = st {
+                p.render(&p.list, &st);
+            }
+        });
+        hbox.add_controller(click);
         let label = gtk::Label::builder().label(title).xalign(0.0).hexpand(true).build();
         label.add_css_class("heading");
         label.add_css_class("caption");
