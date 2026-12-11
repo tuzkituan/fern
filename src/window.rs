@@ -4745,13 +4745,23 @@ impl Workbench {
                         self.title.set_title(&t);
                         self.window.set_title(Some(&if t == "Fern" { t.clone() } else { format!("{t} - Fern") }));
                         self.title.set_subtitle("");
+                        self.repaint_title();
                         return self.update_status_rest(editor);
                     }
                 }
             }
         }
         self.title.set_subtitle(&ws_name);
+        self.repaint_title();
         self.update_status_rest(editor);
+    }
+
+    /// The title going between one and two lines left bits of the old text
+    /// on screen (GTK repainted only part of it): repaint the whole bar.
+    fn repaint_title(&self) {
+        if let Some(bar) = self.title.ancestor(adw::HeaderBar::static_type()) {
+            bar.queue_draw();
+        }
     }
 
     fn update_status_rest(&self, editor: Option<Rc<Editor>>) {
