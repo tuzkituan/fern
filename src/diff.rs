@@ -369,6 +369,7 @@ impl DiffView {
             );
             sourceview5::prelude::ViewExt::gutter(&view, gtk::TextWindowType::Left).insert(&numbers, 0);
             view.set_editable(false);
+            sourceview5::prelude::ViewExt::set_highlight_current_line(&view, true);
             view.set_monospace(true);
             view.set_left_margin(8);
             view.set_bottom_margin(BOTTOM_MARGIN);
