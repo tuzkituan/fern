@@ -5,9 +5,8 @@
 
 use crate::editor::Editor;
 use crate::lsp;
-use crate::view::FernView;
 use adw::prelude::*;
-use gtk::{gdk, gio, glib};
+use gtk::{gdk, glib};
 use serde_json::{Value, json};
 use sourceview5::prelude::*;
 use std::cell::{Cell, RefCell};
@@ -106,7 +105,6 @@ pub struct State {
     pub sticky: gtk::Box,
     sticky_lines: RefCell<Vec<i32>>,
     pub sticky_on: Cell<bool>,
-    inlays: sourceview5::AnnotationProvider,
     pub inlays_on: Cell<bool>,
     inlay_timer: RefCell<Option<glib::SourceId>>,
     /// Popovers that close when the caret leaves their line.
@@ -121,13 +119,11 @@ pub struct State {
 }
 
 impl State {
-    pub fn new(view: &FernView) -> State {
+    pub fn new() -> State {
         let crumbs = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         crumbs.add_css_class("fern-crumbs");
         let sticky = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Start).visible(false).build();
         sticky.add_css_class("fern-sticky");
-        let inlays = sourceview5::AnnotationProvider::new();
-        sourceview5::prelude::ViewExt::annotations(view.upcast_ref::<sourceview5::View>()).add_provider(&inlays);
         let bulb = gtk::Button::builder()
             .label("💡")
             .tooltip_text("Show Code Actions (Ctrl+.)")
@@ -149,7 +145,6 @@ impl State {
             sticky,
             sticky_lines: RefCell::default(),
             sticky_on: Cell::new(true),
-            inlays,
             inlays_on: Cell::new(true),
             inlay_timer: RefCell::default(),
             popups: RefCell::default(),
@@ -541,7 +536,7 @@ pub fn schedule_inlays(e: &Rc<Editor>) {
 }
 
 pub fn clear_inlays(e: &Editor) {
-    e.intel.inlays.remove_all();
+    e.view.set_line_ends(crate::view::EndSource::Inlay, Vec::new());
 }
 
 fn refresh_inlays(e: &Rc<Editor>) {
@@ -591,11 +586,8 @@ fn refresh_inlays(e: &Rc<Editor>) {
             let text = if label.starts_with(':') && !word.trim().is_empty() { format!("{}{label}", word.trim()) } else { label };
             per_line.entry(it.line()).or_default().push(text);
         }
-        e.intel.inlays.remove_all();
-        for (line, texts) in per_line {
-            let a = sourceview5::Annotation::new(Some(&texts.join("  ")), None::<gio::Icon>, line, sourceview5::AnnotationStyle::None);
-            e.intel.inlays.add_annotation(&a);
-        }
+        let ends = per_line.into_iter().map(|(line, texts)| (line, texts.join("  "), crate::view::EndTone::Dim)).collect();
+        e.view.set_line_ends(crate::view::EndSource::Inlay, ends);
     });
 }
 

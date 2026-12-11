@@ -7,14 +7,12 @@ use crate::editor::Editor;
 use crate::git::{self, BlameLine};
 use adw::prelude::*;
 use gtk::{gio, glib};
-use sourceview5::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
 pub struct State {
-    provider: sourceview5::AnnotationProvider,
     lines: RefCell<Vec<BlameLine>>,
     /// The user's email, to say "You".
     me: RefCell<String>,
@@ -27,11 +25,8 @@ pub struct State {
 }
 
 impl State {
-    pub fn new(view: &impl IsA<sourceview5::View>) -> State {
-        let provider = sourceview5::AnnotationProvider::new();
-        sourceview5::prelude::ViewExt::annotations(view.as_ref()).add_provider(&provider);
+    pub fn new() -> State {
         State {
-            provider,
             lines: RefCell::default(),
             me: RefCell::default(),
             timer: RefCell::default(),
@@ -58,7 +53,7 @@ pub fn install(e: &Rc<Editor>) {
     e.buffer.connect_changed(move |_| {
         if let Some(e) = w.upgrade() {
             // The line under the caret is being edited: hide its blame now.
-            e.git.provider.remove_all();
+            e.view.set_line_ends(crate::view::EndSource::Blame, Vec::new());
             schedule(&e);
         }
     });
@@ -94,7 +89,7 @@ fn repo_path(path: &std::path::Path) -> Option<(PathBuf, String)> {
 /// Blames the current text in the background.
 pub fn refresh(e: &Rc<Editor>) {
     if !e.git.on.get() {
-        e.git.provider.remove_all();
+        e.view.set_line_ends(crate::view::EndSource::Blame, Vec::new());
         return;
     }
     let Some(path) = e.path.borrow().clone() else { return };
@@ -145,14 +140,13 @@ pub fn status_text(e: &Editor) -> Option<String> {
 }
 
 fn show(e: &Editor) {
-    e.git.provider.remove_all();
+    e.view.set_line_ends(crate::view::EndSource::Blame, Vec::new());
     if !e.git.on.get() || e.is_dirty() && e.git.lines.borrow().is_empty() {
         return;
     }
     let line = caret_line(e);
     if let Some((_, long)) = describe(e, line) {
-        let a = sourceview5::Annotation::new(Some(&long), None::<gio::Icon>, line, sourceview5::AnnotationStyle::None);
-        e.git.provider.add_annotation(&a);
+        e.view.set_line_ends(crate::view::EndSource::Blame, vec![(line, long, crate::view::EndTone::Dim)]);
     }
 }
 

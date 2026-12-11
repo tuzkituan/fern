@@ -1,6 +1,8 @@
 //! `FernView`: the source view with the extras GtkSourceView lacks, drawn
 //! for the visible lines only: indent guides, secondary cursors and their
-//! selections, and the "⋯" marker after a folded line.
+//! selections, the "⋯" marker after a folded line, and the text shown after
+//! a line's end (inlay hints, closing labels, problems, blame), one after
+//! another right beside the code.
 
 use adw::prelude::*;
 use gtk::subclass::prelude::*;
@@ -8,6 +10,26 @@ use gtk::{gdk, glib, graphene, gsk};
 use sourceview5::prelude::*;
 use sourceview5::subclass::prelude::*;
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+
+/// Who put text after a line's end; also the order they show in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum EndSource {
+    Inlay,
+    Closing,
+    Problem,
+    Blame,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EndTone {
+    Dim,
+    Error,
+    Warning,
+    Info,
+}
+
+pub type LineEnd = (i32, String, EndTone);
 
 /// A secondary cursor: insert point and selection bound.
 pub type Cursor = (gtk::TextMark, gtk::TextMark);
@@ -21,6 +43,7 @@ mod imp {
         pub guides: Cell<bool>,
         /// Marks at the start of each folded header line.
         pub folds: RefCell<Vec<gtk::TextMark>>,
+        pub line_ends: RefCell<BTreeMap<EndSource, Vec<LineEnd>>>,
     }
 
     #[glib::object_subclass]
@@ -54,6 +77,7 @@ mod imp {
                 gtk::TextViewLayer::AboveText => {
                     draw_carets(&view, &self.cursors.borrow(), &snapshot);
                     draw_folds(&view, &self.folds.borrow(), &snapshot);
+                    draw_line_ends(&view, &self.line_ends.borrow(), &self.folds.borrow(), &snapshot);
                 }
                 _ => {}
             }
@@ -83,6 +107,17 @@ impl FernView {
 
     pub fn cursors_mut(&self) -> std::cell::RefMut<'_, Vec<Cursor>> {
         self.imp().cursors.borrow_mut()
+    }
+
+    /// Replaces what `source` shows after line ends.
+    pub fn set_line_ends(&self, source: EndSource, entries: Vec<LineEnd>) {
+        let mut map = self.imp().line_ends.borrow_mut();
+        if map.get(&source).map_or(entries.is_empty(), |e| *e == entries) {
+            return;
+        }
+        map.insert(source, entries);
+        drop(map);
+        self.queue_draw();
     }
 
     pub fn set_folds(&self, headers: Vec<gtk::TextMark>) {
@@ -282,9 +317,70 @@ fn draw_folds(view: &FernView, folds: &[gtk::TextMark], snapshot: &gtk::Snapshot
     }
 }
 
+/// The visible lines' parts, by line, in source order.
+pub fn ends_by_line(map: &BTreeMap<EndSource, Vec<LineEnd>>, first: i32, last: i32) -> BTreeMap<i32, Vec<(&str, EndTone)>> {
+    let mut out: BTreeMap<i32, Vec<(&str, EndTone)>> = BTreeMap::new();
+    for entries in map.values() {
+        for (line, text, tone) in entries {
+            if (first..=last).contains(line) && !text.is_empty() {
+                out.entry(*line).or_default().push((text, *tone));
+            }
+        }
+    }
+    out
+}
+
+fn draw_line_ends(view: &FernView, map: &BTreeMap<EndSource, Vec<LineEnd>>, folds: &[gtk::TextMark], snapshot: &gtk::Snapshot) {
+    if map.values().all(Vec::is_empty) {
+        return;
+    }
+    let buffer = view.buffer();
+    let rect = view.visible_rect();
+    let (first, _) = view.line_at_y(rect.y());
+    let (last, _) = view.line_at_y(rect.y() + rect.height());
+    let cw = char_width(view);
+    let folded: Vec<i32> = folds.iter().map(|m| buffer.iter_at_mark(m).line()).collect();
+    let color = |tone| match tone {
+        EndTone::Dim => fg(view, 0.42),
+        EndTone::Error => gdk::RGBA::new(0.94, 0.33, 0.33, 0.85),
+        EndTone::Warning => gdk::RGBA::new(0.91, 0.71, 0.25, 0.85),
+        EndTone::Info => gdk::RGBA::new(0.40, 0.62, 0.93, 0.85),
+    };
+    for (line, parts) in ends_by_line(map, first.line(), last.line()) {
+        let Some(mut it) = buffer.iter_at_line(line) else { continue };
+        if !it.ends_line() {
+            it.forward_to_line_end();
+        }
+        let loc = view.iter_location(&it);
+        // Past the "⋯" of a folded line.
+        let fold = if folded.contains(&line) { cw * 4.0 } else { 0.0 };
+        let mut x = loc.x() as f32 + fold + cw * 3.0;
+        for (text, tone) in parts {
+            let layout = view.create_pango_layout(Some(text));
+            let (tw, th) = layout.pixel_size();
+            snapshot.save();
+            snapshot.translate(&graphene::Point::new(x, loc.y() as f32 + (loc.height() - th) as f32 / 2.0));
+            snapshot.append_layout(&layout, &color(tone));
+            snapshot.restore();
+            x += tw as f32 + cw * 3.0;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn line_ends_keep_source_order() {
+        let mut map = BTreeMap::new();
+        map.insert(EndSource::Blame, vec![(3, "You, now".to_string(), EndTone::Dim)]);
+        map.insert(EndSource::Closing, vec![(3, "// Foo".to_string(), EndTone::Dim), (9, "// Bar".to_string(), EndTone::Dim)]);
+        map.insert(EndSource::Problem, vec![(3, "oops".to_string(), EndTone::Error)]);
+        let by = ends_by_line(&map, 0, 5);
+        assert_eq!(by.len(), 1);
+        assert_eq!(by[&3], vec![("// Foo", EndTone::Dim), ("oops", EndTone::Error), ("You, now", EndTone::Dim)]);
+    }
 
     #[test]
     fn blank_lines_take_the_smaller_neighbour() {

@@ -41,10 +41,6 @@ pub struct Editor {
     fold_timer: RefCell<Option<glib::SourceId>>,
     pub intel: crate::intel::State,
     pub git: crate::editor_git::State,
-    /// Dart closing labels at line ends.
-    closing: sourceview5::AnnotationProvider,
-    /// Problems at line ends.
-    problems: sourceview5::AnnotationProvider,
     colors: crate::colors::ColorGutter,
     colors_on: Cell<bool>,
     pub breakpoints: crate::debug::BreakpointGutter,
@@ -97,12 +93,8 @@ impl Editor {
         map.set_view(&view);
         map.add_css_class("fern-minimap");
 
-        let intel = crate::intel::State::new(&view);
-        let git = crate::editor_git::State::new(&view);
-        let closing = sourceview5::AnnotationProvider::new();
-        sourceview5::prelude::ViewExt::annotations(view.upcast_ref::<sourceview5::View>()).add_provider(&closing);
-        let problems = sourceview5::AnnotationProvider::new();
-        sourceview5::prelude::ViewExt::annotations(view.upcast_ref::<sourceview5::View>()).add_provider(&problems);
+        let intel = crate::intel::State::new();
+        let git = crate::editor_git::State::new();
         // Sticky scroll and the lightbulb float over the text, not the minimap.
         let text_overlay = gtk::Overlay::builder().child(&scrolled).hexpand(true).build();
         text_overlay.add_overlay(&intel.sticky);
@@ -136,8 +128,6 @@ impl Editor {
             fold_timer: RefCell::default(),
             intel,
             git,
-            closing,
-            problems,
             colors: crate::colors::ColorGutter::default(),
             colors_on: Cell::new(true),
             breakpoints: crate::debug::BreakpointGutter::default(),
@@ -523,25 +513,25 @@ impl Editor {
 
     /// The document's diagnostics, and each problem line's message at its end.
     pub fn show_diagnostics(&self, diags: Vec<crate::lsp::Diag>) {
-        self.problems.remove_all();
-        for (line, severity, text) in crate::lsp::inline_problems(&diags) {
-            let style = match severity {
-                1 => sourceview5::AnnotationStyle::Error,
-                2 => sourceview5::AnnotationStyle::Warning,
-                _ => sourceview5::AnnotationStyle::Accent,
-            };
-            let a = sourceview5::Annotation::new(Some(&text), None::<gtk::gio::Icon>, line as i32, style);
-            self.problems.add_annotation(&a);
-        }
+        use crate::view::{EndSource, EndTone};
+        let ends = crate::lsp::inline_problems(&diags)
+            .into_iter()
+            .map(|(line, severity, text)| {
+                let tone = match severity {
+                    1 => EndTone::Error,
+                    2 => EndTone::Warning,
+                    _ => EndTone::Info,
+                };
+                (line as i32, text, tone)
+            })
+            .collect();
+        self.view.set_line_ends(EndSource::Problem, ends);
         self.set_diagnostics(diags);
     }
 
     pub fn set_closing_labels(&self, labels: &[(i32, String)]) {
-        self.closing.remove_all();
-        for (line, text) in labels {
-            let a = sourceview5::Annotation::new(Some(text), None::<gtk::gio::Icon>, *line, sourceview5::AnnotationStyle::None);
-            self.closing.add_annotation(&a);
-        }
+        let ends = labels.iter().map(|(line, text)| (*line, text.clone(), crate::view::EndTone::Dim)).collect();
+        self.view.set_line_ends(crate::view::EndSource::Closing, ends);
     }
 
     /// A click on a change bar.
