@@ -272,10 +272,19 @@ impl DiffView {
         ls.set_visible(!only_new);
         rs.set_visible(!only_old);
         ls.add_css_class("fern-diff-left");
+        sides.set_hexpand(true);
+        // The minimap on the right, as in the editor; the shared adjustment
+        // scrolls both sides with it.
+        let map = sourceview5::Map::new();
+        sourceview5::prelude::MapExt::set_view(&map, &(if only_old { &ls } else { &rs }).child().and_downcast::<sourceview5::View>().unwrap());
+        map.add_css_class("fern-minimap");
+        let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        body.append(&sides);
+        body.append(&map);
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.append(&header);
-        root.append(&sides);
+        root.append(&body);
         // Jump to the first change once the view has a size, like VS Code.
         if let Some(line) = first_change {
             let view = rs.child().and_downcast::<sourceview5::View>().unwrap();
