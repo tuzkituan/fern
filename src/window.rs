@@ -186,6 +186,7 @@ const CSS: &str = "
 .fern-sidebar-header .heading { font-size: 0.8em; letter-spacing: 0.06em; }
 .fern-panel { background-color: var(--fern-bg); }
 .fern-panel-header { padding: 2px 6px; }
+.fern-panel vte-terminal { padding: 4px 12px; }
 .fern-statusbar { padding: 0 6px; background-color: var(--fern-bg); border-top: 1px solid var(--fern-line); font-size: 0.85em; }
 .fern-statusbar button { padding: 0 8px; min-height: 22px; border-radius: 4px; font-weight: normal; }
 .fern-findbar { padding: 6px; background-color: var(--fern-bg); border-bottom: 1px solid var(--fern-line); }
