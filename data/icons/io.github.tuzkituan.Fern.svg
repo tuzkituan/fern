@@ -9,10 +9,10 @@
       <stop offset="1" stop-color="#e4e4e7"/>
     </linearGradient>
   </defs>
-  <rect x="10" y="12" width="108" height="106" rx="24" fill="#0e0e10" opacity="0.35"/>
-  <rect x="10" y="10" width="108" height="104" rx="24" fill="url(#tile)"/>
-  <rect x="10.5" y="10.5" width="107" height="103" rx="23.5" fill="none" stroke="#ffffff" stroke-opacity="0.08"/>
-  <g transform="translate(64 62) scale(1.12) translate(-64 -62)" fill="none" stroke="url(#glyph)" stroke-width="11" stroke-linejoin="miter" stroke-miterlimit="10" stroke-linecap="butt">
+  <rect x="8" y="14" width="112" height="104" rx="24" fill="#0e0e10" opacity="0.35"/>
+  <rect x="8" y="12" width="112" height="104" rx="24" fill="url(#tile)"/>
+  <rect x="8.5" y="12.5" width="111" height="103" rx="23.5" fill="none" stroke="#ffffff" stroke-opacity="0.08"/>
+  <g transform="translate(64 64) scale(0.82) translate(-64 -62)" fill="none" stroke="url(#glyph)" stroke-width="11" stroke-linejoin="miter" stroke-miterlimit="10" stroke-linecap="butt">
     <polyline points="47,40 26,62 47,84"/>
     <polyline points="81,40 102,62 81,84"/>
     <line x1="56.5" y1="86" x2="71.5" y2="38"/>
