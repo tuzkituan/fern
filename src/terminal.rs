@@ -278,6 +278,8 @@ impl Terminals {
         term.add_controller(focus);
 
         // Ctrl+F: find in this terminal (the editor's Ctrl+F skips terminals).
+        // Ctrl+Shift+C / Ctrl+Shift+V copy and paste, as in VS Code on Linux;
+        // caught before VTE, which would otherwise send them to the program.
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let w = Rc::downgrade(self);
@@ -290,6 +292,22 @@ impl Terminals {
                     me.show_find(&t);
                 }
                 return glib::Propagation::Stop;
+            }
+            let ctrl_shift = state & (gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK | gdk::ModifierType::ALT_MASK)
+                == gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK;
+            if ctrl_shift {
+                let Some(t) = c.widget().and_downcast::<vte4::Terminal>() else { return glib::Propagation::Proceed };
+                match key.to_lower() {
+                    gdk::Key::c => {
+                        t.copy_clipboard_format(vte4::Format::Text);
+                        return glib::Propagation::Stop;
+                    }
+                    gdk::Key::v => {
+                        t.paste_clipboard();
+                        return glib::Propagation::Stop;
+                    }
+                    _ => {}
+                }
             }
             glib::Propagation::Proceed
         });
@@ -508,28 +526,6 @@ impl Terminals {
             None::<&gio::Cancellable>,
             |_| {},
         );
-
-        // Ctrl+Shift+C / Ctrl+Shift+V copy and paste, as in VS Code on Linux.
-        let keys = gtk::EventControllerKey::new();
-        keys.connect_key_pressed(|c, key, _, state| {
-            let want = gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK;
-            if !state.contains(want) {
-                return glib::Propagation::Proceed;
-            }
-            let Some(t) = c.widget().and_downcast::<vte4::Terminal>() else { return glib::Propagation::Proceed };
-            match key.to_lower() {
-                gdk::Key::c => {
-                    t.copy_clipboard_format(vte4::Format::Text);
-                    glib::Propagation::Stop
-                }
-                gdk::Key::v => {
-                    t.paste_clipboard();
-                    glib::Propagation::Stop
-                }
-                _ => glib::Propagation::Proceed,
-            }
-        });
-        term.add_controller(keys);
 
         // Dropping files types their quoted paths, as VS Code's terminal does.
         let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY | gdk::DragAction::MOVE);
