@@ -233,6 +233,7 @@ impl DiffView {
             view.set_editable(false);
             view.set_monospace(true);
             view.set_left_margin(8);
+            view.set_bottom_margin(200);
             view.add_css_class("fern-editor");
             let scrolled = gtk::ScrolledWindow::builder().child(&view).hexpand(true).vexpand(true).build();
             (buffer, scrolled)
