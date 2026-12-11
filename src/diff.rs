@@ -307,15 +307,15 @@ pub struct DiffView {
 }
 
 impl DiffView {
-    /// `rev`: the commit the right side is from (None: the working tree or
-    /// index), for its inline blame.
+    /// `revs`: the commits the left and right sides are from (None: text
+    /// not in a commit, the index or working tree), for their inline blame.
     pub fn new(
         path: &Path,
         staged: bool,
         old: &str,
         new: &str,
         labels: (&str, &str),
-        rev: Option<&str>,
+        revs: (Option<&str>, Option<&str>),
         on_open: impl Fn() + 'static,
     ) -> Rc<DiffView> {
         let (lt, mut lk, rt, mut rk) = align(old, new);
@@ -416,9 +416,11 @@ impl DiffView {
         body.append(&sides);
         body.append(&overview(&lk, &rk, &ls.vadjustment()));
 
-        if !only_old {
-            let view = rs.child().and_downcast::<crate::view::FernView>().unwrap();
-            blame_side(&view, &rb, path, new, &rk, rev);
+        for (shown, scroll, buffer, text, kinds, rev) in [(!only_new, &ls, &lb, old, &lk, revs.0), (!only_old, &rs, &rb, new, &rk, revs.1)] {
+            if shown {
+                let view = scroll.child().and_downcast::<crate::view::FernView>().unwrap();
+                blame_side(&view, buffer, path, text, kinds, rev);
+            }
         }
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
