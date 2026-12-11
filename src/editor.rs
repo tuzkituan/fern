@@ -48,6 +48,8 @@ pub struct Editor {
     pub breakpoints: crate::debug::BreakpointGutter,
     /// The Ctrl+hover link on show, as char offsets.
     link: Cell<Option<(i32, i32)>>,
+    /// Runs before `goto` moves the caret, for Go Back.
+    pub on_jump: RefCell<Option<Rc<dyn Fn()>>>,
 }
 
 impl std::ops::Deref for Editor {
@@ -132,6 +134,7 @@ impl Editor {
             colors_on: Cell::new(true),
             breakpoints: crate::debug::BreakpointGutter::default(),
             link: Cell::new(None),
+            on_jump: RefCell::default(),
         });
         editor.find.connect(&editor);
 
@@ -540,6 +543,10 @@ impl Editor {
     }
 
     pub fn goto(&self, line: i32, col: i32) {
+        let jump = self.on_jump.borrow().clone();
+        if let Some(f) = jump {
+            f();
+        }
         let iter = self
             .buffer
             .iter_at_line_offset(line.max(0), col.max(0))

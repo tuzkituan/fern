@@ -21,6 +21,7 @@ mod lsp;
 mod tasks;
 mod markdown;
 mod multicursor;
+mod nav;
 mod outline;
 mod palette;
 mod search;

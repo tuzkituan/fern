@@ -59,6 +59,8 @@ pub const COMMANDS: &[Command] = &[
     Command { title: "Go to Line/Column…", action: "goto-line" },
     Command { title: "Go to Symbol in Editor…", action: "goto-symbol" },
     Command { title: "Go to Definition", action: "goto-definition" },
+    Command { title: "Go Back", action: "nav-back" },
+    Command { title: "Go Forward", action: "nav-forward" },
     Command { title: "Go to Next Problem", action: "next-problem" },
     Command { title: "Go to Previous Problem", action: "prev-problem" },
     Command { title: "Go to Bracket", action: "jump-to-bracket" },
@@ -294,6 +296,9 @@ pub struct Workbench {
     /// Zen mode: what to restore (sidebar shown, panel shown).
     zen: RefCell<Option<(bool, bool)>>,
     last_escape: Cell<i64>,
+    /// Go Back / Go Forward places; `nav_quiet` while a jump must not record.
+    nav: RefCell<crate::nav::History>,
+    nav_quiet: Cell<bool>,
     /// The preview tab, replaced by the next single-click open.
     preview: RefCell<Option<std::rc::Weak<Editor>>>,
     open_pending: Cell<bool>,
@@ -694,6 +699,8 @@ impl Workbench {
             activity_bar: activity_bar.clone(),
             zen: RefCell::default(),
             last_escape: Cell::new(0),
+            nav: RefCell::default(),
+            nav_quiet: Cell::new(false),
             preview: RefCell::default(),
             open_pending: Cell::new(false),
             activity,
@@ -999,6 +1006,22 @@ impl Workbench {
                 }
             },
         );
+        // The mouse's back and forward side buttons.
+        let side = gtk::GestureClick::builder().button(0).build();
+        side.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let w = Rc::downgrade(self);
+        side.connect_pressed(move |g, _, _, _| {
+            let forward = match g.current_button() {
+                8 => false,
+                9 => true,
+                _ => return,
+            };
+            if let Some(wb) = w.upgrade() {
+                wb.navigate(forward);
+                g.set_state(gtk::EventSequenceState::Claimed);
+            }
+        });
+        self.window.add_controller(side);
     }
 
     /// Runs a command. Returns false when it does not apply here (an editor
@@ -1176,6 +1199,8 @@ impl Workbench {
             "markdown-preview" => self.markdown_preview(false),
             "markdown-preview-side" => self.markdown_preview(true),
             "zen-mode" => self.toggle_zen(),
+            "nav-back" => self.navigate(false),
+            "nav-forward" => self.navigate(true),
             "focus-group-1" => self.focus_group(0),
             "focus-group-2" => self.focus_group(1),
             "focus-group-3" => self.focus_group(2),
@@ -2231,6 +2256,13 @@ impl Workbench {
 
     fn add_editor(self: &Rc<Self>, editor: Rc<Editor>) {
         editor.set_scheme(&self.scheme_id());
+        let w = Rc::downgrade(self);
+        let ew = Rc::downgrade(&editor);
+        editor.on_jump.replace(Some(Rc::new(move || {
+            if let (Some(wb), Some(e)) = (w.upgrade(), ew.upgrade()) {
+                wb.record_jump(&e);
+            }
+        })));
         editor.intel.root_dir.replace(self.workspace.borrow().clone());
         let w = Rc::downgrade(self);
         editor.git.on_repo_changed.replace(Some(Rc::new(move || {
@@ -2391,6 +2423,13 @@ impl Workbench {
 
     pub fn open_file(self: &Rc<Self>, path: &Path) -> Option<Rc<Editor>> {
         let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        // Leaving a file is a jump Go Back returns from; the caller's `goto`
+        // in the new file right after is part of the same jump.
+        if let Some(cur) = self.active_editor()
+            && cur.path.borrow().as_deref() != Some(&path) {
+                self.record_jump(&cur);
+                self.quiet_nav();
+            }
         let existing = self.editors.borrow().iter().find(|e| e.path.borrow().as_deref() == Some(&path)).cloned();
         if let Some(e) = existing {
             self.select_widget(&e.root);
@@ -2411,6 +2450,53 @@ impl Workbench {
         self.attach_lsp(&editor);
         self.load_git_base(&editor);
         Some(editor)
+    }
+
+    /// Notes `editor`'s caret as a place Go Back returns to.
+    fn record_jump(&self, editor: &Editor) {
+        if self.nav_quiet.get() {
+            return;
+        }
+        if let Some(path) = editor.path.borrow().clone() {
+            let (line, col) = editor.cursor();
+            self.nav.borrow_mut().record((path, line, col));
+        }
+    }
+
+    /// Jumps until the main loop next idles are not recorded.
+    fn quiet_nav(self: &Rc<Self>) {
+        if self.nav_quiet.replace(true) {
+            return;
+        }
+        let w = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            if let Some(wb) = w.upgrade() {
+                wb.nav_quiet.set(false);
+            }
+        });
+    }
+
+    /// Go Back (`forward` false) or Go Forward.
+    fn navigate(self: &Rc<Self>, forward: bool) {
+        let mut current = self.active_editor().and_then(|e| {
+            let path = e.path.borrow().clone()?;
+            let (line, col) = e.cursor();
+            Some((path, line, col))
+        });
+        loop {
+            let to = {
+                let mut nav = self.nav.borrow_mut();
+                if forward { nav.forward(current.take()) } else { nav.back(current.take()) }
+            };
+            let Some((path, line, col)) = to else { return };
+            // A place in a deleted file is skipped.
+            if !path.exists() {
+                continue;
+            }
+            self.quiet_nav();
+            self.open_location(&path, line, col);
+            return;
+        }
     }
 
     pub fn open_location(self: &Rc<Self>, path: &Path, line: i32, col: i32) {
