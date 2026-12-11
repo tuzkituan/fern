@@ -445,7 +445,7 @@ impl Explorer {
 
     fn setup_actions(self: &Rc<Self>) {
         let group = gio::SimpleActionGroup::new();
-        for name in ["new-file", "new-folder", "rename", "delete", "copy-path", "open-containing"] {
+        for name in ["new-file", "new-folder", "rename", "delete", "copy-path", "copy-relative-path", "open-containing"] {
             let action = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
             let w = Rc::downgrade(self);
             action.connect_activate(move |_, param| {
@@ -474,6 +474,7 @@ impl Explorer {
         menu.append_section(None, &edit);
         let other = gio::Menu::new();
         other.append_item(&item("Copy Path", "copy-path"));
+        other.append_item(&item("Copy Relative Path", "copy-relative-path"));
         other.append_item(&item("Open Containing Folder", "open-containing"));
         menu.append_section(None, &other);
 
@@ -551,6 +552,11 @@ impl Explorer {
                 dialog.present(Some(&self.widget));
             }
             "copy-path" => self.widget.clipboard().set_text(&path.to_string_lossy()),
+            "copy-relative-path" => {
+                let root = self.root.borrow().clone();
+                let rel = root.as_deref().and_then(|r| path.strip_prefix(r).ok()).unwrap_or(&path);
+                self.widget.clipboard().set_text(&rel.to_string_lossy());
+            }
             "open-containing" => {
                 let uri = gio::File::for_path(&dir).uri();
                 let _ = gio::AppInfo::launch_default_for_uri(&uri, None::<&gio::AppLaunchContext>);

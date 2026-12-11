@@ -48,6 +48,8 @@ pub const COMMANDS: &[Command] = &[
     Command { title: "File: Open Folder…", action: "open-folder" },
     Command { title: "File: Open Recent…", action: "open-recent" },
     Command { title: "File: Save", action: "save" },
+    Command { title: "File: Copy Path of Active File", action: "copy-file-path" },
+    Command { title: "File: Copy Relative Path of Active File", action: "copy-relative-file-path" },
     Command { title: "File: Save As…", action: "save-as" },
     Command { title: "File: Save All", action: "save-all" },
     Command { title: "View: Close Editor", action: "close-tab" },
@@ -1205,6 +1207,16 @@ impl Workbench {
             "markdown-preview" => self.markdown_preview(false),
             "markdown-preview-side" => self.markdown_preview(true),
             "zen-mode" => self.toggle_zen(),
+            "copy-file-path" | "copy-relative-file-path" => {
+                let Some(path) = self.active_editor().and_then(|e| e.path.borrow().clone()) else { return false };
+                let root = self.workspace.borrow().clone();
+                let shown = match root.as_deref().and_then(|r| path.strip_prefix(r).ok()) {
+                    Some(rel) if name == "copy-relative-file-path" => rel.to_path_buf(),
+                    _ => path.clone(),
+                };
+                self.window.clipboard().set_text(&shown.to_string_lossy());
+                self.toast(&format!("Copied {}", shown.display()));
+            }
             "file-history" => self.file_history(),
             "nav-back" => self.navigate(false),
             "nav-forward" => self.navigate(true),

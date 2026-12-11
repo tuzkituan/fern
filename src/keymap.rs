@@ -69,6 +69,8 @@ pub const BINDINGS: &[Binding] = &[
     b("ctrl+s", "save", NotTerminal),
     b("ctrl+shift+s", "save-as", NotTerminal),
     b("ctrl+k s", "save-all", NotTerminal),
+    b("ctrl+k p", "copy-file-path", NotTerminal),
+    b("ctrl+k ctrl+shift+c", "copy-relative-file-path", NotTerminal),
     b("ctrl+w", "close-tab", NotTerminal),
     b("ctrl+f4", "close-tab", NotTerminal),
     b("ctrl+k w", "close-all", NotTerminal),
