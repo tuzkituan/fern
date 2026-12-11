@@ -196,6 +196,7 @@ fn install_icons() {
         ("hicolor/scalable/actions/fern-debug-symbolic.svg", include_str!("../data/icons/fern-debug-symbolic.svg")),
         ("hicolor/scalable/actions/fern-extensions-symbolic.svg", include_str!("../data/icons/fern-extensions-symbolic.svg")),
         ("hicolor/scalable/actions/fern-folder-symbolic.svg", include_str!("../data/icons/fern-folder-symbolic.svg")),
+        ("hicolor/scalable/actions/fern-code-symbolic.svg", include_str!("../data/icons/fern-code-symbolic.svg")),
         ("hicolor/scalable/apps/io.github.tuzkituan.Fern.svg", include_str!("../data/icons/io.github.tuzkituan.Fern.svg")),
     ];
     for (rel, svg) in files {

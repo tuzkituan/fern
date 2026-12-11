@@ -513,7 +513,7 @@ impl Workbench {
             hints.attach(&k, 1, i as i32, 1, 1);
         }
         let empty = adw::StatusPage::builder()
-            .icon_name("text-editor-symbolic")
+            .icon_name("fern-code-symbolic")
             .title("Fern")
             .child(&hints)
             .vexpand(true)
