@@ -214,6 +214,42 @@ pub fn log(root: &Path, n: usize) -> Vec<(String, String, String, String)> {
         .collect()
 }
 
+/// One commit in a file's history.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileCommit {
+    pub hash: String,
+    pub author: String,
+    pub date: String,
+    pub subject: String,
+    /// A, M, D or R.
+    pub status: char,
+    /// The file's path before and after the commit (they differ on a rename).
+    pub old: String,
+    pub new: String,
+}
+
+/// The commits that touched `rel`, newest first, following renames.
+pub fn file_log(root: &Path, rel: &str) -> Vec<FileCommit> {
+    let out = run(root, &["log", "--follow", "-200", "--name-status", "--format=%x1e%H%x1f%an%x1f%ar%x1f%s", "--", rel]);
+    parse_file_log(&out.unwrap_or_default())
+}
+
+pub fn parse_file_log(out: &str) -> Vec<FileCommit> {
+    out.split('\x1e')
+        .filter_map(|rec| {
+            let mut lines = rec.lines();
+            let mut head = lines.next()?.split('\x1f');
+            let (hash, author, date, subject) = (head.next()?, head.next()?, head.next()?, head.next()?);
+            let change = lines.find(|l| !l.trim().is_empty())?;
+            let mut f = change.split('\t');
+            let status = f.next()?.chars().next()?;
+            let old = f.next()?.to_string();
+            let new = f.next().map_or_else(|| old.clone(), str::to_string);
+            Some(FileCommit { hash: hash.into(), author: author.into(), date: date.into(), subject: subject.into(), status, old, new })
+        })
+        .collect()
+}
+
 /// Files a commit changed: (status letter, path).
 pub fn commit_files(root: &Path, hash: &str) -> Vec<(char, String)> {
     run(root, &["show", "--name-status", "--format=", "--no-renames", hash])
@@ -1065,6 +1101,16 @@ fn toast(widget: &impl IsA<gtk::Widget>, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_log_follows_renames() {
+        let out = "\x1eaaa\x1fTuan\x1f2 days ago\x1fRename it\n\nR096\told.rs\tnew.rs\n\x1ebbb\x1fTuan\x1f3 weeks ago\x1fAdd it\n\nA\told.rs\n";
+        let log = parse_file_log(out);
+        assert_eq!(log.len(), 2);
+        assert_eq!((log[0].status, log[0].old.as_str(), log[0].new.as_str()), ('R', "old.rs", "new.rs"));
+        assert_eq!((log[1].hash.as_str(), log[1].status, log[1].old.as_str(), log[1].new.as_str()), ("bbb", 'A', "old.rs", "old.rs"));
+        assert_eq!(log[1].subject, "Add it");
+    }
 
     #[test]
     fn blame_porcelain_and_times() {

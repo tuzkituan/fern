@@ -151,6 +151,7 @@ pub const COMMANDS: &[Command] = &[
     Command { title: "Preferences: Open Settings (TOML)", action: "settings-toml" },
     Command { title: "Preferences: Keyboard Shortcuts", action: "shortcuts" },
     Command { title: "Preferences: Color Theme", action: "color-theme" },
+    Command { title: "Git: View File History", action: "file-history" },
     Command { title: "Git: Checkout to…", action: "checkout" },
     Command { title: "Go to Next Change", action: "next-change" },
     Command { title: "Go to Previous Change", action: "prev-change" },
@@ -1204,6 +1205,7 @@ impl Workbench {
             "markdown-preview" => self.markdown_preview(false),
             "markdown-preview-side" => self.markdown_preview(true),
             "zen-mode" => self.toggle_zen(),
+            "file-history" => self.file_history(),
             "nav-back" => self.navigate(false),
             "nav-forward" => self.navigate(true),
             "focus-group-1" => self.focus_group(0),
@@ -3535,35 +3537,75 @@ impl Workbench {
         palette::pick(&self.window, &format!("Files changed in {short}"), items, move |i| {
             let Some(wb) = w.upgrade() else { return };
             let (st, rel) = files[i].clone();
-            let (root, hash, short) = (root.clone(), hash.clone(), short.clone());
+            wb.open_commit_diff(&root, &hash, st, &rel, &rel);
+        });
+    }
+
+    /// One file as a commit changed it, in a diff tab. `old` and `new` are
+    /// its paths before and after (they differ on a rename).
+    fn open_commit_diff(self: &Rc<Self>, root: &Path, hash: &str, st: char, old: &str, new: &str) {
+        let short = hash[..7.min(hash.len())].to_string();
+        let (root, hash, old_rel, rel) = (root.to_path_buf(), hash.to_string(), old.to_string(), new.to_string());
+        let w = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let (r2, h2, o2, rel2) = (root.clone(), hash.clone(), old_rel.clone(), rel.clone());
+            let (old, new) = gio::spawn_blocking(move || {
+                let old = if st == 'A' { String::new() } else { git::show(&r2, &format!("{h2}^:{o2}")).unwrap_or_default() };
+                let new = if st == 'D' { String::new() } else { git::show(&r2, &format!("{h2}:{rel2}")).unwrap_or_default() };
+                (old, new)
+            })
+            .await
+            .unwrap_or_default();
+            let Some(wb) = w.upgrade() else { return };
+            let path = root.join(&rel);
+            let w2 = Rc::downgrade(&wb);
+            let p = path.clone();
+            let left = format!("{short}^");
+            let view = DiffView::new(&path, false, &old, &new, (&left, &short), move || {
+                if let Some(wb) = w2.upgrade() {
+                    wb.open_file(&p);
+                }
+            });
+            let page = wb.tabs().append(&view.root);
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            page.set_title(&format!("{name} ({short})"));
+            page.set_tooltip(&glib::markup_escape_text(&path.to_string_lossy()));
+            page.set_icon(Some(&gio::ThemedIcon::new("fern-git-symbolic")));
+            view.set_scheme(&wb.scheme_id());
+            wb.diffs.borrow_mut().push(view);
+            wb.tabs().set_selected_page(&page);
+        });
+    }
+
+    /// Git: View File History: the commits that touched the current file;
+    /// picking one shows what it changed there.
+    fn file_history(self: &Rc<Self>) {
+        let Some(path) = self.active_editor().and_then(|e| e.path.borrow().clone()) else {
+            self.toast("Open a file to see its history");
+            return;
+        };
+        let Some(root) = path.parent().and_then(git::toplevel) else {
+            self.toast("This file is not in a Git repository");
+            return;
+        };
+        let rel = path.strip_prefix(&root).unwrap_or(&path).to_string_lossy().into_owned();
+        let w = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let (r, f) = (root.clone(), rel.clone());
+            let log = gio::spawn_blocking(move || git::file_log(&r, &f)).await.unwrap_or_default();
+            let Some(wb) = w.upgrade() else { return };
+            if log.is_empty() {
+                wb.toast("No commits for this file yet");
+                return;
+            }
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let items = log.iter().map(|c| (c.subject.clone(), format!("{}  ·  {}  ·  {}", &c.hash[..7.min(c.hash.len())], c.author, c.date))).collect();
             let w = Rc::downgrade(&wb);
-            glib::spawn_future_local(async move {
-                let (r2, h2, rel2) = (root.clone(), hash.clone(), rel.clone());
-                let (old, new) = gio::spawn_blocking(move || {
-                    let old = if st == 'A' { String::new() } else { git::show(&r2, &format!("{h2}^:{rel2}")).unwrap_or_default() };
-                    let new = if st == 'D' { String::new() } else { git::show(&r2, &format!("{h2}:{rel2}")).unwrap_or_default() };
-                    (old, new)
-                })
-                .await
-                .unwrap_or_default();
-                let Some(wb) = w.upgrade() else { return };
-                let path = root.join(&rel);
-                let w2 = Rc::downgrade(&wb);
-                let p = path.clone();
-                let left = format!("{short}^");
-                let view = DiffView::new(&path, false, &old, &new, (&left, &short), move || {
-                    if let Some(wb) = w2.upgrade() {
-                        wb.open_file(&p);
-                    }
-                });
-                let page = wb.tabs().append(&view.root);
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                page.set_title(&format!("{name} ({short})"));
-                page.set_tooltip(&glib::markup_escape_text(&path.to_string_lossy()));
-                page.set_icon(Some(&gio::ThemedIcon::new("fern-git-symbolic")));
-                view.set_scheme(&wb.scheme_id());
-                wb.diffs.borrow_mut().push(view);
-                wb.tabs().set_selected_page(&page);
+            palette::pick(&wb.window, &format!("History of {name}"), items, move |i| {
+                if let Some(wb) = w.upgrade() {
+                    let c = &log[i];
+                    wb.open_commit_diff(&root, &c.hash, c.status, &c.old, &c.new);
+                }
             });
         });
     }
