@@ -50,6 +50,7 @@ pub struct Editor {
     link: Cell<Option<(i32, i32)>>,
     /// Runs before `goto` moves the caret, for Go Back.
     pub on_jump: RefCell<Option<Rc<dyn Fn()>>>,
+    pub smart: crate::smart_select::State,
 }
 
 impl std::ops::Deref for Editor {
@@ -135,6 +136,7 @@ impl Editor {
             breakpoints: crate::debug::BreakpointGutter::default(),
             link: Cell::new(None),
             on_jump: RefCell::default(),
+            smart: Default::default(),
         });
         editor.find.connect(&editor);
 

@@ -81,6 +81,8 @@ pub const COMMANDS: &[Command] = &[
     Command { title: "Move Line Down", action: "move-line-down" },
     Command { title: "Copy Line Up", action: "copy-line-up" },
     Command { title: "Copy Line Down", action: "copy-line-down" },
+    Command { title: "Expand Selection", action: "expand-selection" },
+    Command { title: "Shrink Selection", action: "shrink-selection" },
     Command { title: "Expand Line Selection", action: "select-line" },
     Command { title: "Add Selection to Next Find Match", action: "select-next-match" },
     Command { title: "Add Cursor Above", action: "add-cursor-above" },
@@ -1038,7 +1040,7 @@ impl Workbench {
             "next-problem", "prev-problem", "save", "save-as", "add-cursor-above", "add-cursor-below",
             "select-all-matches", "cursor-undo", "cursors-line-ends", "paste", "fold", "unfold", "fold-all",
             "unfold-all", "fold-recursive", "unfold-recursive", "quick-fix", "signature-help", "find-references",
-            "peek-definition", "next-change", "prev-change",
+            "peek-definition", "next-change", "prev-change", "expand-selection", "shrink-selection",
         ];
         if editor_cmds.contains(&name) && editor.is_none() {
             return false;
@@ -1046,6 +1048,8 @@ impl Workbench {
         if let Some(e) = &editor {
             let handled = match name {
                 "toggle-comment" => { e.comment_lines(None); true }
+                "expand-selection" => { crate::smart_select::expand(e); true }
+                "shrink-selection" => { crate::smart_select::shrink(e); true }
                 "add-comment" => { e.comment_lines(Some(true)); true }
                 "remove-comment" => { e.comment_lines(Some(false)); true }
                 "delete-line" => { e.delete_line(); true }

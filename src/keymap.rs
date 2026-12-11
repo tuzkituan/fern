@@ -129,6 +129,8 @@ pub const BINDINGS: &[Binding] = &[
     b("ctrl+shift+k", "delete-line", Editor),
     b("ctrl+enter", "insert-line-below", Editor),
     b("ctrl+shift+enter", "insert-line-above", Editor),
+    b("shift+alt+right", "expand-selection", Editor),
+    b("shift+alt+left", "shrink-selection", Editor),
     b("alt+up", "move-line-up", Editor),
     b("alt+down", "move-line-down", Editor),
     b("ctrl+shift+alt+up", "copy-line-up", Editor),

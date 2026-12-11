@@ -29,6 +29,7 @@ mod runbar;
 mod scroll_lock;
 mod settings;
 mod settings_page;
+mod smart_select;
 mod terminal;
 mod view;
 mod window;

@@ -129,6 +129,7 @@ impl Client {
                         "foldingRange": {"lineFoldingOnly": true},
                         "signatureHelp": {"signatureInformation": {"parameterInformation": {"labelOffsetSupport": true}, "activeParameterSupport": true}},
                         "inlayHint": {},
+                        "selectionRange": {},
                         "codeAction": {"codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports"]}}, "isPreferredSupport": true},
                         "publishDiagnostics": {"relatedInformation": false}
                     }
