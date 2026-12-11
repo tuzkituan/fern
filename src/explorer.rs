@@ -18,6 +18,8 @@ pub struct Explorer {
     pub on_open: RefCell<Option<Box<dyn Fn(PathBuf, bool)>>>,
     /// Called after files are created, renamed or deleted.
     pub on_changed: RefCell<Option<Box<dyn Fn()>>>,
+    /// View File History for a file.
+    pub on_history: RefCell<Option<Box<dyn Fn(PathBuf)>>>,
     exclude: Rc<RefCell<Vec<String>>>,
     header_buttons: RefCell<Vec<gtk::Button>>,
     /// git status letter per changed file (absolute path).
@@ -141,6 +143,7 @@ impl Explorer {
             tree: RefCell::default(),
             on_open: RefCell::default(),
             on_changed: RefCell::default(),
+            on_history: RefCell::default(),
             exclude: Rc::new(RefCell::new(vec![".git".into()])),
             header_buttons: RefCell::default(),
             git: Rc::default(),
@@ -445,7 +448,7 @@ impl Explorer {
 
     fn setup_actions(self: &Rc<Self>) {
         let group = gio::SimpleActionGroup::new();
-        for name in ["new-file", "new-folder", "rename", "delete", "copy-path", "copy-relative-path", "open-containing"] {
+        for name in ["new-file", "new-folder", "rename", "delete", "copy-path", "copy-relative-path", "open-containing", "history"] {
             let action = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
             let w = Rc::downgrade(self);
             action.connect_activate(move |_, param| {
@@ -477,6 +480,11 @@ impl Explorer {
         other.append_item(&item("Copy Relative Path", "copy-relative-path"));
         other.append_item(&item("Open Containing Folder", "open-containing"));
         menu.append_section(None, &other);
+        if !path.is_dir() {
+            let git = gio::Menu::new();
+            git.append_item(&item("View File History", "history"));
+            menu.append_section(None, &git);
+        }
 
         let popover = gtk::PopoverMenu::from_model(Some(&menu));
         popover.set_parent(widget);
@@ -556,6 +564,11 @@ impl Explorer {
                 let root = self.root.borrow().clone();
                 let rel = root.as_deref().and_then(|r| path.strip_prefix(r).ok()).unwrap_or(&path);
                 self.widget.clipboard().set_text(&rel.to_string_lossy());
+            }
+            "history" => {
+                if let Some(cb) = &*self.on_history.borrow() {
+                    cb(path);
+                }
             }
             "open-containing" => {
                 let uri = gio::File::for_path(&dir).uri();

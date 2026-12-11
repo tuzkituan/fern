@@ -1222,7 +1222,7 @@ impl Workbench {
                 self.window.clipboard().set_text(&shown.to_string_lossy());
                 self.toast(&format!("Copied {}", shown.display()));
             }
-            "file-history" => self.file_history(),
+            "file-history" => self.file_history(None),
             "git-open-remote" => self.remote_link(true),
             "git-copy-remote-link" => self.remote_link(false),
             "git-rebase-continue" | "git-rebase-abort" | "git-merge-abort" => {
@@ -1405,6 +1405,12 @@ impl Workbench {
         *self.explorer.on_open.borrow_mut() = Some(Box::new(move |path, keep| {
             if let Some(wb) = w.upgrade() {
                 wb.open_from_explorer(&path, keep);
+            }
+        }));
+        let w = Rc::downgrade(self);
+        *self.explorer.on_history.borrow_mut() = Some(Box::new(move |path| {
+            if let Some(wb) = w.upgrade() {
+                wb.file_history(Some(path));
             }
         }));
         let w = Rc::downgrade(self);
@@ -3674,8 +3680,9 @@ impl Workbench {
 
     /// Git: View File History: the commits that touched the current file;
     /// picking one shows what it changed there.
-    fn file_history(self: &Rc<Self>) {
-        let Some(path) = self.active_editor().and_then(|e| e.path.borrow().clone()) else {
+    /// `path`: the file (None: the open one).
+    fn file_history(self: &Rc<Self>, path: Option<PathBuf>) {
+        let Some(path) = path.or_else(|| self.active_editor().and_then(|e| e.path.borrow().clone())) else {
             self.toast("Open a file to see its history");
             return;
         };
