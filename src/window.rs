@@ -3401,7 +3401,7 @@ impl Workbench {
             let labels = if staged { ("HEAD", "Staged") } else if status == 'U' { ("", "Untracked") } else { ("Index", "Working Tree") };
             let w2 = Rc::downgrade(&wb);
             let p = path.clone();
-            let view = DiffView::new(&path, staged, &old, &new, labels, move || {
+            let view = DiffView::new(&path, staged, &old, &new, labels, None, move || {
                 if let Some(wb) = w2.upgrade() {
                     wb.open_file(&p);
                 }
@@ -3561,7 +3561,7 @@ impl Workbench {
             let w2 = Rc::downgrade(&wb);
             let p = path.clone();
             let left = format!("{short}^");
-            let view = DiffView::new(&path, false, &old, &new, (&left, &short), move || {
+            let view = DiffView::new(&path, false, &old, &new, (&left, &short), Some(&hash), move || {
                 if let Some(wb) = w2.upgrade() {
                     wb.open_file(&p);
                 }

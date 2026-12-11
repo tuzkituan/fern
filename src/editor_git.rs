@@ -80,7 +80,7 @@ pub fn schedule(e: &Rc<Editor>) {
 }
 
 /// Where the file sits in its repository: (root, path relative to it).
-fn repo_path(path: &std::path::Path) -> Option<(PathBuf, String)> {
+pub fn repo_path(path: &std::path::Path) -> Option<(PathBuf, String)> {
     let root = git::toplevel(path.parent()?)?;
     let rel = path.strip_prefix(&root).ok()?.to_string_lossy().replace('\\', "/");
     Some((root, rel))
@@ -121,14 +121,19 @@ pub fn refresh(e: &Rc<Editor>) {
 /// "You, 3 days ago • Fix the parser" for a line, if blamed.
 fn describe(e: &Editor, line: i32) -> Option<(String, String)> {
     let lines = e.git.lines.borrow();
-    let b = lines.get(line as usize)?;
+    Some(describe_line(lines.get(line as usize)?, &e.git.me.borrow()))
+}
+
+/// ("You, 3 days ago", "You, 3 days ago • Fix the parser") for one blamed
+/// line; `me` is the user's email.
+pub fn describe_line(b: &BlameLine, me: &str) -> (String, String) {
     if b.uncommitted {
-        return Some(("You, now".into(), "You, now • Uncommitted changes".into()));
+        return ("You, now".into(), "You, now • Uncommitted changes".into());
     }
-    let who = if !b.mail.is_empty() && *e.git.me.borrow() == b.mail { "You".to_string() } else { b.author.clone() };
+    let who = if !b.mail.is_empty() && me == b.mail { "You".to_string() } else { b.author.clone() };
     let when = git::relative_time(glib::real_time() / 1_000_000 - b.time);
     let short = format!("{who}, {when}");
-    Some((short.clone(), format!("{short} • {}", b.summary)))
+    (short.clone(), format!("{short} • {}", b.summary))
 }
 
 /// Short blame of the caret line for the status bar.

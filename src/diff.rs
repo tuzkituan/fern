@@ -1,7 +1,7 @@
 //! Side-by-side diff tab and the live change bars in the editor gutter.
 
 use adw::prelude::*;
-use gtk::{gdk, glib, graphene, subclass::prelude::*};
+use gtk::{gdk, gio, glib, graphene, subclass::prelude::*};
 use similar::{DiffOp, TextDiff};
 use sourceview5::prelude::BufferExt as _;
 use sourceview5::subclass::prelude::*;
@@ -243,6 +243,63 @@ fn overview(left: &[Side], right: &[Side], adj: &gtk::Adjustment) -> gtk::Drawin
     area
 }
 
+/// Inline blame on the caret line of a diff side, as the editor shows it.
+/// `text` is the side's real text; `kinds` maps its lines (filler lines
+/// have no blame).
+fn blame_side(view: &crate::view::FernView, buffer: &sourceview5::Buffer, path: &Path, text: &str, kinds: &[Side], rev: Option<&str>) {
+    let Some((root, rel)) = crate::editor_git::repo_path(path) else { return };
+    let mut n = 0;
+    let real: Rc<Vec<Option<usize>>> = Rc::new(
+        kinds
+            .iter()
+            .map(|k| {
+                (*k != Side::Filler).then(|| {
+                    n += 1;
+                    n - 1
+                })
+            })
+            .collect(),
+    );
+    let blame: Rc<RefCell<(Vec<crate::git::BlameLine>, String)>> = Rc::default();
+    let show = {
+        let (view, buffer, real, blame) = (view.downgrade(), buffer.clone(), real.clone(), blame.clone());
+        move || {
+            let Some(view) = view.upgrade() else { return };
+            let line = buffer.iter_at_mark(&buffer.get_insert()).line();
+            let (lines, me) = &*blame.borrow();
+            let ends = real
+                .get(line as usize)
+                .copied()
+                .flatten()
+                .and_then(|i| lines.get(i))
+                .map(|b| vec![(line, crate::editor_git::describe_line(b, me).1, crate::view::EndTone::Dim)])
+                .unwrap_or_default();
+            view.set_line_ends(crate::view::EndSource::Blame, ends);
+        }
+    };
+    let s = show.clone();
+    buffer.connect_mark_set(move |b, _, mark| {
+        if *mark == b.get_insert() {
+            s();
+        }
+    });
+    let (text, rev) = (text.to_string(), rev.map(str::to_string));
+    glib::spawn_future_local(async move {
+        let found = gio::spawn_blocking(move || {
+            let me = crate::git::run(&root, &["config", "user.email"]).unwrap_or_default().trim().to_string();
+            let lines = match rev {
+                Some(rev) => crate::git::blame_at(&root, &rev, &rel),
+                None => crate::git::blame(&root, &rel, &text),
+            };
+            (lines.unwrap_or_default(), me)
+        })
+        .await
+        .unwrap_or_default();
+        blame.replace(found);
+        show();
+    });
+}
+
 pub struct DiffView {
     pub root: gtk::Box,
     pub key: (PathBuf, bool),
@@ -250,7 +307,17 @@ pub struct DiffView {
 }
 
 impl DiffView {
-    pub fn new(path: &Path, staged: bool, old: &str, new: &str, labels: (&str, &str), on_open: impl Fn() + 'static) -> Rc<DiffView> {
+    /// `rev`: the commit the right side is from (None: the working tree or
+    /// index), for its inline blame.
+    pub fn new(
+        path: &Path,
+        staged: bool,
+        old: &str,
+        new: &str,
+        labels: (&str, &str),
+        rev: Option<&str>,
+        on_open: impl Fn() + 'static,
+    ) -> Rc<DiffView> {
         let (lt, mut lk, rt, mut rk) = align(old, new);
         // A new or deleted file: show just that side, untinted, as VS Code does.
         let (only_new, only_old) = (old.is_empty() && !new.is_empty(), new.is_empty() && !old.is_empty());
@@ -284,7 +351,7 @@ impl DiffView {
                     buffer.apply_tag(tag, &s, &e);
                 }
             }
-            let view = sourceview5::View::with_buffer(&buffer);
+            let view = crate::view::FernView::with_buffer(&buffer);
             // Line numbers of the real file: filler lines get none.
             let numbers = LineNumbers::new();
             let mut n = 0;
@@ -347,6 +414,11 @@ impl DiffView {
         let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         body.append(&sides);
         body.append(&overview(&lk, &rk, &ls.vadjustment()));
+
+        if !only_old {
+            let view = rs.child().and_downcast::<crate::view::FernView>().unwrap();
+            blame_side(&view, &rb, path, new, &rk, rev);
+        }
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.append(&header);

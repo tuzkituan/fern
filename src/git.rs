@@ -120,6 +120,11 @@ pub fn blame(root: &Path, rel: &str, contents: &str) -> Result<Vec<BlameLine>, S
     run_input(root, &["blame", "--porcelain", "--contents", "-", "--", rel], contents).map(|o| parse_blame(&o))
 }
 
+/// Who last changed each line of `rel` as it was at commit `rev`.
+pub fn blame_at(root: &Path, rev: &str, rel: &str) -> Result<Vec<BlameLine>, String> {
+    run(root, &["blame", "--porcelain", rev, "--", rel]).map(|o| parse_blame(&o))
+}
+
 pub fn parse_blame(out: &str) -> Vec<BlameLine> {
     let mut commits: std::collections::HashMap<String, BlameLine> = Default::default();
     let mut lines: Vec<(usize, BlameLine)> = Vec::new();
