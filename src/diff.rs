@@ -172,32 +172,42 @@ pub fn align(old: &str, new: &str) -> (String, Vec<Side>, String, Vec<Side>) {
     (l.join("\n"), lk, r.join("\n"), rk)
 }
 
-/// The overview strip at the right edge, as in VS Code's diff: every change
-/// in the file (removed lines red on the left half, added green on the
-/// right), the visible part shaded; clicking or dragging scrolls there.
+/// Space below the last line, so it can scroll clear of the scrollbar.
+const BOTTOM_MARGIN: i32 = 200;
+
+/// The overview ruler at the right edge, as in VS Code's diff: every change
+/// in the file (removed lines red, added green) and a box for the visible
+/// part, which can be dragged; clicking elsewhere centres the box there.
 fn overview(left: &[Side], right: &[Side], adj: &gtk::Adjustment) -> gtk::DrawingArea {
-    let area = gtk::DrawingArea::builder().width_request(14).vexpand(true).build();
-    area.set_tooltip_text(Some("Changes"));
+    let area = gtk::DrawingArea::builder().width_request(28).vexpand(true).build();
+    area.add_css_class("fern-overview");
     let (left, right) = (left.to_vec(), right.to_vec());
+    // The box's top and height in the strip, scaled like the marks.
+    let slider = |adj: &gtk::Adjustment, h: f64| {
+        let upper = adj.upper().max(1.0);
+        (adj.value() / upper * h, (adj.page_size() / upper * h).max(8.0))
+    };
     let a = adj.clone();
     area.set_draw_func(move |_, cr, w, h| {
         let (w, h) = (w as f64, h as f64);
+        // Lines take the content's share of the strip: the margin below the
+        // last line counts in the box's scale too.
+        let upper = a.upper().max(1.0);
         let n = left.len().max(1) as f64;
-        // At least 2px a line, so a one-line change still shows.
-        let row = (h / n).max(2.0);
-        for (side, x, color) in [(&left, 0.0, (0.88, 0.11, 0.14)), (&right, w / 2.0, (0.18, 0.76, 0.49))] {
-            cr.set_source_rgba(color.0, color.1, color.2, 0.85);
+        let line = (upper - BOTTOM_MARGIN as f64).max(1.0) / n / upper * h;
+        let (top, len) = slider(&a, h);
+        cr.set_source_rgba(0.5, 0.5, 0.5, 0.22);
+        cr.rectangle(0.0, top, w, len);
+        let _ = cr.fill();
+        for (side, x, color) in [(&left, w * 0.5, (0.88, 0.11, 0.14)), (&right, w * 0.75, (0.18, 0.76, 0.49))] {
+            cr.set_source_rgba(color.0, color.1, color.2, 0.9);
             for (i, k) in side.iter().enumerate() {
                 if *k == Side::Changed {
-                    cr.rectangle(x, i as f64 / n * h, w / 2.0, row);
+                    cr.rectangle(x, i as f64 * line, w * 0.25, line.max(2.0));
                 }
             }
             let _ = cr.fill();
         }
-        let upper = a.upper().max(1.0);
-        cr.set_source_rgba(0.5, 0.5, 0.5, 0.18);
-        cr.rectangle(0.0, a.value() / upper * h, w, a.page_size() / upper * h);
-        let _ = cr.fill();
     });
     for signal in ["value-changed", "changed"] {
         let ar = area.clone();
@@ -206,18 +216,27 @@ fn overview(left: &[Side], right: &[Side], adj: &gtk::Adjustment) -> gtk::Drawin
             None
         });
     }
-    // Centre the view on the pointer's spot in the file.
-    let scroll_to = |area: &gtk::DrawingArea, adj: &gtk::Adjustment, y: f64| {
+    // Where in the box the pointer holds it.
+    let grab = Rc::new(std::cell::Cell::new(0.0));
+    let place = |area: &gtk::DrawingArea, adj: &gtk::Adjustment, top: f64| {
         let h = area.height().max(1) as f64;
-        adj.set_value((y / h * adj.upper() - adj.page_size() / 2.0).clamp(adj.lower(), adj.upper() - adj.page_size()));
+        adj.set_value((top / h * adj.upper()).clamp(adj.lower(), adj.upper() - adj.page_size()));
     };
     let drag = gtk::GestureDrag::new();
-    let (ar, a) = (area.clone(), adj.clone());
-    drag.connect_drag_begin(move |_, _, y| scroll_to(&ar, &a, y));
-    let (ar, a) = (area.clone(), adj.clone());
-    drag.connect_drag_update(move |g, _, dy| {
-        if let Some((_, y)) = g.start_point() {
-            scroll_to(&ar, &a, y + dy);
+    let (ar, a, g) = (area.clone(), adj.clone(), grab.clone());
+    drag.connect_drag_begin(move |_, _, y| {
+        let (top, len) = slider(&a, ar.height() as f64);
+        if y >= top && y <= top + len {
+            g.set(y - top);
+        } else {
+            g.set(len / 2.0);
+            place(&ar, &a, y - len / 2.0);
+        }
+    });
+    let (ar, a, g) = (area.clone(), adj.clone(), grab.clone());
+    drag.connect_drag_update(move |d, _, dy| {
+        if let Some((_, y)) = d.start_point() {
+            place(&ar, &a, y + dy - g.get());
         }
     });
     area.add_controller(drag);
@@ -285,7 +304,7 @@ impl DiffView {
             view.set_editable(false);
             view.set_monospace(true);
             view.set_left_margin(8);
-            view.set_bottom_margin(200);
+            view.set_bottom_margin(BOTTOM_MARGIN);
             view.add_css_class("fern-editor");
             let scrolled = gtk::ScrolledWindow::builder().child(&view).hexpand(true).vexpand(true).build();
             (buffer, scrolled)
@@ -325,14 +344,8 @@ impl DiffView {
         rs.set_visible(!only_old);
         ls.add_css_class("fern-diff-left");
         sides.set_hexpand(true);
-        // The minimap on the right, as in the editor; the shared adjustment
-        // scrolls both sides with it.
-        let map = sourceview5::Map::new();
-        sourceview5::prelude::MapExt::set_view(&map, &(if only_old { &ls } else { &rs }).child().and_downcast::<sourceview5::View>().unwrap());
-        map.add_css_class("fern-minimap");
         let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         body.append(&sides);
-        body.append(&map);
         body.append(&overview(&lk, &rk, &ls.vadjustment()));
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
