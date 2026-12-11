@@ -30,6 +30,8 @@ cargo build --release
 ./target/release/fern [FOLDER] [FILE...]
 ```
 
+To install it with a launcher in the app grid, run `./install.sh` (to `~/.local`, or set `PREFIX`).
+
 ## Settings
 
 `Ctrl+,` opens the Settings tab; changes apply right away and are saved to `~/.config/fern/settings.toml`, which you can also edit by hand (Preferences: Open Settings (TOML)).
