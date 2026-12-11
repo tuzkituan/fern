@@ -565,17 +565,8 @@ impl Workbench {
         run_status.add_css_class("dim-label");
         let run_bar = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         run_bar.add_css_class("fern-run-bar");
+        // Run, reload, restart and stop live in the title bar.
         run_bar.append(&run_status);
-        for (icon, tip, action) in [
-            ("media-playback-start-symbolic", "Run (F5)", "win.run-app"),
-            ("view-refresh-symbolic", "Reload (or save a file)", "win.run-reload"),
-            ("system-reboot-symbolic", "Restart (Ctrl+Shift+F5)", "win.run-restart"),
-            ("media-playback-stop-symbolic", "Stop (Shift+F5)", "win.stop-app"),
-        ] {
-            let b = flat_button(icon, tip);
-            b.set_action_name(Some(action));
-            run_bar.append(&b);
-        }
         let run_empty = adw::StatusPage::builder()
             .icon_name("media-playback-start-symbolic")
             .title("Nothing Running")
