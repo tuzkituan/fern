@@ -470,9 +470,16 @@ pub fn update_sticky(e: &Rc<Editor>) {
     }
     let rect = e.view.visible_rect();
     let (first, _) = e.view.line_at_y(rect.y());
-    let ranges: Vec<(i32, i32)> =
-        e.folding.ranges().into_iter().filter(|(a, _)| !is_comment_line(&line_text(&e.buffer, *a))).collect();
-    let headers = sticky_headers(&ranges, first.line());
+    let top = first.line();
+    // Only ranges that can cover the top few lines: reading every header's
+    // text on each scroll step made large files lag.
+    let ranges: Vec<(i32, i32)> = e
+        .folding
+        .ranges()
+        .into_iter()
+        .filter(|(a, b)| *a < top + 6 && *b >= top && !is_comment_line(&line_text(&e.buffer, *a)))
+        .collect();
+    let headers = sticky_headers(&ranges, top);
     if *e.intel.sticky_lines.borrow() == headers {
         return;
     }
@@ -766,12 +773,16 @@ fn update_bulb(e: &Rc<Editor>) {
             return;
         }
         e.intel.bulb_actions.replace(actions);
-        place_bulb(&e);
         e.intel.bulb.set_visible(true);
+        place_bulb(&e);
     });
 }
 
 fn place_bulb(e: &Editor) {
+    // Moving it relayouts the editor overlay: skip that while it is hidden.
+    if !e.intel.bulb.is_visible() {
+        return;
+    }
     let (y, h) = e.view.line_yrange(&caret(e));
     let (_, wy) = e.view.buffer_to_window_coords(gtk::TextWindowType::Widget, 0, y);
     let gutter = sourceview5::prelude::ViewExt::gutter(e.view.upcast_ref::<sourceview5::View>(), gtk::TextWindowType::Left);
