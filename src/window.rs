@@ -154,6 +154,9 @@ pub const COMMANDS: &[Command] = &[
     Command { title: "Preferences: Keyboard Shortcuts", action: "shortcuts" },
     Command { title: "Preferences: Color Theme", action: "color-theme" },
     Command { title: "Git: View File History", action: "file-history" },
+    Command { title: "Git: Continue Rebase", action: "git-rebase-continue" },
+    Command { title: "Git: Abort Rebase", action: "git-rebase-abort" },
+    Command { title: "Git: Abort Merge", action: "git-merge-abort" },
     Command { title: "Git: Checkout to…", action: "checkout" },
     Command { title: "Go to Next Change", action: "next-change" },
     Command { title: "Go to Previous Change", action: "prev-change" },
@@ -1218,6 +1221,16 @@ impl Workbench {
                 self.toast(&format!("Copied {}", shown.display()));
             }
             "file-history" => self.file_history(),
+            "git-rebase-continue" | "git-rebase-abort" | "git-merge-abort" => {
+                let Some(root) = self.scm.status.borrow().as_ref().map(|s| s.root.clone()) else { return false };
+                let (args, done): (&[&str], &'static str) = match name {
+                    // No editor to open for the message: keep git's.
+                    "git-rebase-continue" => (&["-c", "core.editor=true", "rebase", "--continue"], "Rebase continued"),
+                    "git-rebase-abort" => (&["rebase", "--abort"], "Rebase aborted"),
+                    _ => (&["merge", "--abort"], "Merge aborted"),
+                };
+                self.git_then_refresh(root, args.iter().map(|a| a.to_string()).collect(), done);
+            }
             "nav-back" => self.navigate(false),
             "nav-forward" => self.navigate(true),
             "focus-group-1" => self.focus_group(0),
@@ -3474,7 +3487,8 @@ impl Workbench {
         });
     }
 
-    /// The branch picker: switch, create (here or from another branch), delete.
+    /// The branch picker: switch, create (here or from another branch),
+    /// rename, delete, and merge or rebase onto another branch.
     fn pick_branch(self: &Rc<Self>) {
         let Some(root) = self.scm.status.borrow().as_ref().map(|s| s.root.clone()) else {
             self.toast("Not a git repository");
@@ -3482,7 +3496,14 @@ impl Workbench {
         };
         let current = self.scm.status.borrow().as_ref().map(|s| s.branch.clone()).unwrap_or_default();
         let branches = git::branches(&root);
-        const ACTIONS: [&str; 3] = ["+ Create new branch…", "+ Create new branch from…", "Delete branch…"];
+        const ACTIONS: [&str; 6] = [
+            "+ Create new branch…",
+            "+ Create new branch from…",
+            "Rename current branch…",
+            "Delete branch…",
+            "Merge branch into current…",
+            "Rebase current branch onto…",
+        ];
         let mut items: Vec<(String, String)> = ACTIONS.iter().map(|a| (a.to_string(), String::new())).collect();
         items.extend(branches.iter().map(|b| (b.clone(), if *b == current { "current".to_string() } else { String::new() })));
         let w = Rc::downgrade(self);
@@ -3519,15 +3540,34 @@ impl Workbench {
                     });
                 }
                 2 => {
+                    let w = Rc::downgrade(&wb);
+                    let old = current.clone();
+                    let body = format!("Rename {old}");
+                    crate::explorer::prompt(&wb.window, "Rename Branch", Some(&body), &current, "Rename", move |name| {
+                        let name = name.trim().replace(' ', "-");
+                        if let Some(wb) = w.upgrade()
+                            && !name.is_empty() && name != old {
+                                wb.git_then_refresh(root.clone(), vec!["branch".into(), "-m".into(), name], "Branch renamed");
+                            }
+                    });
+                }
+                3..=5 => {
                     let others: Vec<String> = branches.iter().filter(|b| **b != current).cloned().collect();
                     let items = others.iter().map(|b| (b.clone(), String::new())).collect();
+                    let (title, run): (&str, fn(String) -> (Vec<String>, &'static str)) = match i {
+                        // -d refuses unmerged branches; git says why.
+                        3 => ("Select a branch to delete", |b| (vec!["branch".into(), "-d".into(), b], "Branch deleted")),
+                        4 => ("Select a branch to merge into the current one", |b| (vec!["merge".into(), "--no-edit".into(), b], "Merged")),
+                        _ => ("Select a branch to rebase onto", |b| (vec!["rebase".into(), b], "Rebased")),
+                    };
                     let wb2 = wb.clone();
+                    // After this picker closes.
                     glib::idle_add_local_once(move || {
                         let w = Rc::downgrade(&wb2);
-                        palette::pick(&wb2.window, "Select a branch to delete", items, move |j| {
+                        palette::pick(&wb2.window, title, items, move |j| {
                             if let Some(wb) = w.upgrade() {
-                                // -d refuses unmerged branches; git says why.
-                                wb.git_then_refresh(root.clone(), vec!["branch".into(), "-d".into(), others[j].clone()], "Branch deleted");
+                                let (args, done) = run(others[j].clone());
+                                wb.git_then_refresh(root.clone(), args, done);
                             }
                         });
                     });
