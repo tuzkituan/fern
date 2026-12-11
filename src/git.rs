@@ -586,6 +586,30 @@ impl ScmPanel {
                     p.load_commits();
                 }
         });
+        // Right-click a commit: its actions.
+        let menu_click = gtk::GestureClick::builder().button(3).build();
+        let w = Rc::downgrade(&panel);
+        menu_click.connect_pressed(move |g, _, x, y| {
+            let Some(p) = w.upgrade() else { return };
+            let Some(row) = p.commits.row_at_y(y as i32) else { return };
+            let Some((hash, _)) = p.commit_ids.borrow().get(row.index() as usize).cloned() else { return };
+            g.set_state(gtk::EventSequenceState::Claimed);
+            p.commit_menu(x, y, &hash);
+        });
+        commits.add_controller(menu_click);
+        let group = gio::SimpleActionGroup::new();
+        for name in ["copy-hash", "copy-message", "checkout", "branch-here", "cherry-pick", "revert", "reset"] {
+            let a = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
+            let w = Rc::downgrade(&panel);
+            a.connect_activate(move |_, v| {
+                if let (Some(p), Some(hash)) = (w.upgrade(), v.and_then(|v| v.get::<String>())) {
+                    p.commit_action(name, hash);
+                }
+            });
+            group.add_action(&a);
+        }
+        commits.insert_action_group("commit", Some(&group));
+
         let w = Rc::downgrade(&panel);
         commits.connect_row_activated(move |_, row| {
             let Some(p) = w.upgrade() else { return };
@@ -687,6 +711,85 @@ impl ScmPanel {
                 }
             }
         });
+    }
+
+    fn commit_menu(&self, x: f64, y: f64, hash: &str) {
+        let menu = gio::Menu::new();
+        let section = |items: &[(&str, &str)]| {
+            let s = gio::Menu::new();
+            for (label, action) in items {
+                let i = gio::MenuItem::new(Some(label), None);
+                i.set_action_and_target_value(Some(&format!("commit.{action}")), Some(&hash.to_variant()));
+                s.append_item(&i);
+            }
+            menu.append_section(None, &s);
+        };
+        section(&[("Copy Commit Hash", "copy-hash"), ("Copy Commit Message", "copy-message")]);
+        section(&[("Checkout (Detached)", "checkout"), ("Create Branch Here…", "branch-here")]);
+        section(&[("Cherry-pick", "cherry-pick"), ("Revert", "revert"), ("Reset Current Branch to Here…", "reset")]);
+        let pop = gtk::PopoverMenu::from_model(Some(&menu));
+        pop.set_parent(&self.commits);
+        pop.set_has_arrow(false);
+        pop.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        pop.connect_closed(|p| {
+            let p = p.clone();
+            glib::idle_add_local_once(move || p.unparent());
+        });
+        pop.popup();
+    }
+
+    fn commit_action(&self, name: &str, hash: String) {
+        let Some(root) = self.root() else { return };
+        let short = hash[..7.min(hash.len())].to_string();
+        let args: Vec<String> = match name {
+            "copy-hash" => {
+                self.widget.clipboard().set_text(&hash);
+                return toast(&self.widget, &format!("Copied {short}"));
+            }
+            "copy-message" => {
+                let msg = run(&root, &["log", "-1", "--format=%B", &hash]).unwrap_or_default();
+                self.widget.clipboard().set_text(msg.trim_end());
+                return toast(&self.widget, "Copied the commit message");
+            }
+            "checkout" => vec!["checkout".into(), "-q".into(), hash],
+            "cherry-pick" => vec!["cherry-pick".into(), hash],
+            "revert" => vec!["revert".into(), "--no-edit".into(), hash],
+            "branch-here" => {
+                let w = self.weak();
+                crate::explorer::prompt(&self.widget, "Create Branch", Some(&format!("At {short}")), "", "Create", move |name| {
+                    let name = name.trim().replace(' ', "-");
+                    if let (Some(p), false) = (w.upgrade(), name.is_empty()) {
+                        p.spawn(root.clone(), vec!["checkout".into(), "-q".into(), "-b".into(), name, hash.clone()], Some("Branch created"));
+                    }
+                });
+                return;
+            }
+            "reset" => {
+                let dialog = adw::AlertDialog::new(
+                    Some(&format!("Reset the current branch to {short}?")),
+                    Some("Commits after it leave the branch. Keep Changes leaves their changes in your files; Discard Changes throws them away."),
+                );
+                dialog.add_responses(&[("cancel", "Cancel"), ("hard", "Discard Changes"), ("mixed", "Keep Changes")]);
+                dialog.set_response_appearance("hard", adw::ResponseAppearance::Destructive);
+                dialog.set_default_response(Some("mixed"));
+                dialog.set_close_response("cancel");
+                let w = self.weak();
+                dialog.connect_response(None, move |_, resp| {
+                    if let (Some(p), "hard" | "mixed") = (w.upgrade(), resp) {
+                        p.spawn(root.clone(), vec!["reset".into(), format!("--{resp}"), "-q".into(), hash.clone()], Some("Branch reset"));
+                    }
+                });
+                dialog.present(Some(&self.widget));
+                return;
+            }
+            _ => return,
+        };
+        let done = match name {
+            "checkout" => "Checked out",
+            "cherry-pick" => "Cherry-picked",
+            _ => "Reverted",
+        };
+        self.spawn(root, args, Some(done));
     }
 
     /// Fills COMMITS, only while it is open.
