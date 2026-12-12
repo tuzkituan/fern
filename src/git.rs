@@ -246,6 +246,8 @@ pub struct FileCommit {
     pub hash: String,
     pub author: String,
     pub date: String,
+    /// Unix seconds.
+    pub time: i64,
     pub subject: String,
     /// A, M, D or R.
     pub status: char,
@@ -256,7 +258,7 @@ pub struct FileCommit {
 
 /// The commits that touched `rel`, newest first, following renames.
 pub fn file_log(root: &Path, rel: &str) -> Vec<FileCommit> {
-    let out = run(root, &["log", "--follow", "-200", "--name-status", "--format=%x1e%H%x1f%an%x1f%ar%x1f%s", "--", rel]);
+    let out = run(root, &["log", "--follow", "-200", "--name-status", "--format=%x1e%H%x1f%an%x1f%ar%x1f%at%x1f%s", "--", rel]);
     parse_file_log(&out.unwrap_or_default())
 }
 
@@ -265,13 +267,14 @@ pub fn parse_file_log(out: &str) -> Vec<FileCommit> {
         .filter_map(|rec| {
             let mut lines = rec.lines();
             let mut head = lines.next()?.split('\x1f');
-            let (hash, author, date, subject) = (head.next()?, head.next()?, head.next()?, head.next()?);
+            let (hash, author, date, time, subject) = (head.next()?, head.next()?, head.next()?, head.next()?, head.next()?);
             let change = lines.find(|l| !l.trim().is_empty())?;
             let mut f = change.split('\t');
             let status = f.next()?.chars().next()?;
             let old = f.next()?.to_string();
             let new = f.next().map_or_else(|| old.clone(), str::to_string);
-            Some(FileCommit { hash: hash.into(), author: author.into(), date: date.into(), subject: subject.into(), status, old, new })
+            let time = time.parse().unwrap_or(0);
+            Some(FileCommit { hash: hash.into(), author: author.into(), date: date.into(), time, subject: subject.into(), status, old, new })
         })
         .collect()
 }
@@ -1383,12 +1386,12 @@ mod tests {
 
     #[test]
     fn file_log_follows_renames() {
-        let out = "\x1eaaa\x1fTuan\x1f2 days ago\x1fRename it\n\nR096\told.rs\tnew.rs\n\x1ebbb\x1fTuan\x1f3 weeks ago\x1fAdd it\n\nA\told.rs\n";
+        let out = "\x1eaaa\x1fTuan\x1f2 days ago\x1f200\x1fRename it\n\nR096\told.rs\tnew.rs\n\x1ebbb\x1fTuan\x1f3 weeks ago\x1f100\x1fAdd it\n\nA\told.rs\n";
         let log = parse_file_log(out);
         assert_eq!(log.len(), 2);
         assert_eq!((log[0].status, log[0].old.as_str(), log[0].new.as_str()), ('R', "old.rs", "new.rs"));
         assert_eq!((log[1].hash.as_str(), log[1].status, log[1].old.as_str(), log[1].new.as_str()), ("bbb", 'A', "old.rs", "old.rs"));
-        assert_eq!(log[1].subject, "Add it");
+        assert_eq!((log[1].subject.as_str(), log[1].time), ("Add it", 100));
     }
 
     #[test]

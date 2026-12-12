@@ -35,6 +35,7 @@ mod settings;
 mod settings_page;
 mod smart_select;
 mod terminal;
+mod timeline;
 mod view;
 mod window;
 

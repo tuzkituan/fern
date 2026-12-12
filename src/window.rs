@@ -345,6 +345,7 @@ pub struct Workbench {
     sidebar: gtk::Box,
     sidebar_stack: gtk::Stack,
     sections: Rc<crate::outline::Sections>,
+    timeline: Rc<crate::timeline::Timeline>,
     previews: RefCell<Vec<Rc<crate::markdown::Preview>>>,
     /// The diff tab Source Control opened last, until it is kept: the next
     /// one replaces it, as VS Code's preview diffs do.
@@ -506,7 +507,14 @@ impl Workbench {
         let sidebar_stack = gtk::Stack::new();
         // Only the page on show limits how narrow the sidebar can get.
         sidebar_stack.set_hhomogeneous(false);
-        let sections = crate::outline::Sections::new(explorer.widget.upcast_ref());
+        let timeline_pick: Rc<RefCell<Option<Box<dyn Fn(&crate::timeline::Entry)>>>> = Rc::default();
+        let tp = timeline_pick.clone();
+        let timeline = crate::timeline::Timeline::new(move |e| {
+            if let Some(f) = &*tp.borrow() {
+                f(e);
+            }
+        });
+        let sections = crate::outline::Sections::new(explorer.widget.upcast_ref(), timeline.widget.upcast_ref());
         sidebar_stack.add_named(&sections.widget, Some("explorer"));
         sidebar_stack.add_named(&search.widget, Some("search"));
         sidebar_stack.add_named(&scm.widget, Some("scm"));
@@ -752,6 +760,7 @@ impl Workbench {
             sidebar,
             sidebar_stack,
             sections,
+            timeline,
             previews: RefCell::default(),
             diff_preview: RefCell::default(),
             task_problems: RefCell::default(),
@@ -919,6 +928,19 @@ impl Workbench {
                 let text = entry.text().to_string();
                 entry.set_text("");
                 wb.debug_evaluate(&text);
+            }
+        });
+        let w = Rc::downgrade(&wb);
+        timeline_pick.replace(Some(Box::new(move |e| {
+            if let Some(wb) = w.upgrade() {
+                wb.open_timeline_entry(e);
+            }
+        })));
+        // Filled while open only: it runs git.
+        let w = Rc::downgrade(&wb);
+        wb.timeline.widget.connect_map(move |_| {
+            if let Some(wb) = w.upgrade() {
+                wb.refresh_timeline();
             }
         });
         let w = Rc::downgrade(&wb);
@@ -1815,6 +1837,7 @@ impl Workbench {
                 }
                 wb.schedule_open_editors();
                 wb.refresh_outline();
+                wb.refresh_timeline();
                 if wb.settings.borrow().auto_save == "focus_change" {
                     wb.save_all_quietly();
                 }
@@ -2117,6 +2140,48 @@ impl Workbench {
         self.preview.take();
         if self.group_of(&e.root).is_some() {
             self.page_of(e).set_indicator_icon(None::<&gio::Icon>);
+        }
+    }
+
+    /// TIMELINE shows the active file's saves and commits.
+    fn refresh_timeline(self: &Rc<Self>) {
+        if !self.timeline.widget.is_mapped() {
+            return;
+        }
+        // A diff or settings tab in front keeps the last file's timeline.
+        let Some(path) = self.active_editor().and_then(|e| e.path.borrow().clone()) else { return };
+        let w = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let p = path.clone();
+            let entries = gio::spawn_blocking(move || crate::timeline::entries(&p)).await.unwrap_or_default();
+            let Some(wb) = w.upgrade() else { return };
+            // Another file came forward meanwhile.
+            if wb.active_editor().and_then(|e| e.path.borrow().clone()) == Some(path) {
+                wb.timeline.set(entries);
+            }
+        });
+    }
+
+    fn open_timeline_entry(self: &Rc<Self>, e: &crate::timeline::Entry) {
+        match &e.kind {
+            crate::timeline::Kind::Commit { root, commit: c } => self.open_commit_diff(root, &c.hash, c.status, &c.old, &c.new, None),
+            // What that save changed: against the save before it, or the
+            // last commit for the first one.
+            crate::timeline::Kind::Saved { file: path, copy, before } => {
+                let new = std::fs::read_to_string(copy).unwrap_or_default();
+                let old = match before {
+                    Some(b) => std::fs::read_to_string(b).unwrap_or_default(),
+                    None => path
+                        .parent()
+                        .and_then(git::toplevel)
+                        .and_then(|root| {
+                            let rel = path.strip_prefix(&root).ok()?.to_string_lossy().into_owned();
+                            git::show(&root, &format!("HEAD:{rel}"))
+                        })
+                        .unwrap_or_default(),
+                };
+                self.show_diff(path, &old, &new, ("Before", "Saved"), (None, None), "Local History", None);
+            }
         }
     }
 
@@ -2650,7 +2715,7 @@ impl Workbench {
         }
     }
 
-    fn write_now(&self, editor: &Editor) {
+    fn write_now(self: &Rc<Self>, editor: &Editor) {
         {
             let s = self.settings.borrow();
             if s.trim_trailing_whitespace {
@@ -2664,6 +2729,11 @@ impl Workbench {
             self.toast(&format!("Could not save: {err}"));
             return;
         }
+        if let Some(path) = editor.path.borrow().clone() {
+            let (start, end) = editor.buffer.bounds();
+            crate::timeline::record(&path, &editor.buffer.text(&start, &end, true));
+        }
+        self.refresh_timeline();
         self.update_tab(editor);
         self.scm.schedule_refresh();
         let lang = editor.source_language_id().map(|l| lsp::language_id(&l).to_string()).unwrap_or_default();

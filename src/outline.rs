@@ -161,8 +161,8 @@ fn kind_glyph(kind: u32) -> (&'static str, &'static str) {
 }
 
 impl Sections {
-    /// Wraps the folder tree with the two sections.
-    pub fn new(tree: &gtk::Widget) -> Rc<Sections> {
+    /// Wraps the folder tree with the sections.
+    pub fn new(tree: &gtk::Widget, timeline: &gtk::Widget) -> Rc<Sections> {
         let open_list = gtk::ListBox::new();
         open_list.add_css_class("navigation-sidebar");
         open_list.set_selection_mode(gtk::SelectionMode::None);
@@ -199,7 +199,8 @@ impl Sections {
         outline_content.set_vexpand(true);
         let outline_box = section("OUTLINE", false, outline_content.upcast_ref());
 
-        let widget = split_sections(&[open_box.clone().upcast(), tree.clone(), outline_box.upcast()]);
+        let timeline_box = section("TIMELINE", false, timeline);
+        let widget = split_sections(&[open_box.clone().upcast(), tree.clone(), outline_box.upcast(), timeline_box.upcast()]);
 
         Rc::new(Sections {
             widget,
