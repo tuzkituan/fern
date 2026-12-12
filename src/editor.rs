@@ -465,6 +465,31 @@ impl Editor {
         self.view.add_controller(focus);
     }
 
+    /// The web link `it` is on, if any: its bounds and the URL.
+    pub fn url_at(&self, it: &gtk::TextIter) -> Option<(gtk::TextIter, gtk::TextIter, String)> {
+        static URL: std::sync::LazyLock<regex::Regex> =
+            std::sync::LazyLock::new(|| regex::Regex::new(r#"https?://[^\s'"<>()\[\]{}`]+"#).unwrap());
+        let line_start = self.buffer.iter_at_line(it.line())?;
+        let mut line_end = line_start;
+        if !line_end.ends_line() {
+            line_end.forward_to_line_end();
+        }
+        let text = line_start.text(&line_end).to_string();
+        let col = it.line_offset() as usize;
+        URL.find_iter(&text).find_map(|m| {
+            // A sentence's full stop or comma is not part of the link.
+            let url = m.as_str().trim_end_matches(['.', ',', ';', ':', '!', '?']);
+            let start = text[..m.start()].chars().count();
+            let end = start + url.chars().count();
+            (start..end).contains(&col).then(|| {
+                let line = it.line();
+                let a = self.buffer.iter_at_line_offset(line, start as i32)?;
+                let b = self.buffer.iter_at_line_offset(line, end as i32)?;
+                Some((a, b, url.to_string()))
+            })?
+        })
+    }
+
     /// Underlines the symbol at widget point `at` (None clears it).
     fn show_link(&self, at: Option<(f64, f64)>) {
         if at.is_none() && self.link.get().is_none() {
@@ -472,10 +497,13 @@ impl Editor {
         }
         let Some(tag) = self.buffer.tag_table().lookup("fern-link") else { return };
         let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
-        let range = at.filter(|_| self.lsp_link().is_some()).and_then(|(x, y)| {
+        let range = at.and_then(|(x, y)| {
             let (bx, by) = self.view.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
             let it = self.view.iter_at_location(bx, by)?;
-            if !word(it.char()) {
+            if let Some((a, b, _)) = self.url_at(&it) {
+                return Some((a, b));
+            }
+            if self.lsp_link().is_none() || !word(it.char()) {
                 return None;
             }
             let (mut start, mut end) = (it, it);

@@ -2549,7 +2549,7 @@ impl Workbench {
                 wb.update_position();
             }
         });
-        // Ctrl+click jumps to the definition.
+        // Ctrl+click opens a link, or jumps to the definition.
         let click = gtk::GestureClick::new();
         let w = Rc::downgrade(self);
         let we = Rc::downgrade(&editor);
@@ -2559,10 +2559,13 @@ impl Workbench {
                 return;
             }
             let (bx, by) = e.view.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
-            if let Some(iter) = e.view.iter_at_location(bx, by) {
-                e.buffer.place_cursor(&iter);
-                wb.goto_definition();
+            let Some(iter) = e.view.iter_at_location(bx, by) else { return };
+            if let Some((_, _, url)) = e.url_at(&iter) {
+                gtk::UriLauncher::new(&url).launch(Some(&wb.window), None::<&gio::Cancellable>, |_| {});
+                return;
             }
+            e.buffer.place_cursor(&iter);
+            wb.goto_definition();
         });
         editor.view.add_controller(click);
 
