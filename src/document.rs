@@ -351,6 +351,12 @@ impl Document {
         }
     }
 
+    /// The text version the servers have, and whether edits are waiting to
+    /// be sent: a reply asked for at another version is stale.
+    pub fn synced_version(&self) -> Option<i32> {
+        self.change_timer.borrow().is_none().then(|| self.version.get())
+    }
+
     fn send_change(&self) {
         let v = self.version.get() + 1;
         self.version.set(v);

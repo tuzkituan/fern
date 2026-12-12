@@ -126,6 +126,7 @@ impl Client {
                         "definition": {"linkSupport": true},
                         "references": {},
                         "documentHighlight": {},
+                        "semanticTokens": {"requests": {"full": true}, "tokenTypes": crate::intel::SEMANTIC_TYPES, "tokenModifiers": [], "formats": ["relative"]},
                         "documentSymbol": {"hierarchicalDocumentSymbolSupport": true},
                         "foldingRange": {"lineFoldingOnly": true},
                         "signatureHelp": {"signatureInformation": {"parameterInformation": {"labelOffsetSupport": true}, "activeParameterSupport": true}},

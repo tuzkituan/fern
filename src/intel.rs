@@ -293,6 +293,7 @@ pub fn update_symbols(e: &Rc<Editor>) {
                 e.intel.retries.set(0);
                 e.intel.symbols.replace(parse_symbols(&v));
                 update_crumbs(&e);
+                update_semantic(&e);
                 let cb = e.intel.on_symbols.borrow().clone();
                 if let Some(cb) = cb {
                     cb();
@@ -518,6 +519,91 @@ pub fn update_sticky(e: &Rc<Editor>) {
         v.add_controller(click);
         bx.append(&v);
     }
+}
+
+// ---- semantic coloring ----
+
+/// The token types Fern colors, each with the style scheme style it takes
+/// its color from.
+pub const SEMANTIC_TYPES: [&str; 12] =
+    ["namespace", "type", "class", "enum", "interface", "struct", "typeParameter", "enumMember", "function", "method", "macro", "decorator"];
+
+fn semantic_style(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "namespace" | "type" | "class" | "enum" | "interface" | "struct" | "typeParameter" => "def:type",
+        "enumMember" => "def:constant",
+        "function" | "method" => "def:function",
+        "macro" | "decorator" => "def:preprocessor",
+        _ => return None,
+    })
+}
+
+/// Colors names by what the language server says they are (a type, a
+/// function), where the syntax highlighter cannot tell.
+pub fn update_semantic(e: &Rc<Editor>) {
+    let Some((client, uri)) = e.lsp_link().filter(|(c, _)| c.has_capability("semanticTokensProvider")) else { return };
+    let legend: Vec<String> = client.capabilities.borrow()["semanticTokensProvider"]["legend"]["tokenTypes"]
+        .as_array()
+        .map(|a| a.iter().map(|t| t.as_str().unwrap_or_default().to_string()).collect())
+        .unwrap_or_default();
+    e.flush_changes();
+    let Some(version) = e.synced_version() else { return };
+    let w = Rc::downgrade(e);
+    glib::spawn_future_local(async move {
+        let reply = client.request("textDocument/semanticTokens/full", json!({"textDocument": {"uri": uri}})).await;
+        let Some(e) = w.upgrade() else { return };
+        let Ok(v) = reply else { return };
+        let Some(data) = v["data"].as_array() else { return };
+        // Edits since the request moved the text under the positions.
+        if e.synced_version() != Some(version) {
+            return;
+        }
+        let scheme = e.buffer.style_scheme();
+        let table = e.buffer.tag_table();
+        let top = table.size() - 1;
+        let tags: Vec<Option<gtk::TextTag>> = legend
+            .iter()
+            .map(|kind| {
+                let name = format!("fern-sem-{kind}");
+                let color = semantic_style(kind).and_then(|s| scheme.as_ref()?.style(s)).and_then(|st| st.foreground());
+                let tag = table.lookup(&name);
+                let Some(color) = color else {
+                    if let Some(t) = &tag {
+                        table.remove(t);
+                    }
+                    return None;
+                };
+                let tag = tag.unwrap_or_else(|| {
+                    let t = gtk::TextTag::builder().name(name.as_str()).build();
+                    table.add(&t);
+                    t
+                });
+                tag.set_foreground(Some(&color));
+                // Above the syntax highlighting, which made its tags later.
+                tag.set_priority(top);
+                Some(tag)
+            })
+            .collect();
+        let (start, end) = e.buffer.bounds();
+        for t in tags.iter().flatten() {
+            e.buffer.remove_tag(t, &start, &end);
+        }
+        let utf8 = client.utf8.get();
+        let (mut line, mut col) = (0u64, 0u64);
+        for t in data.as_chunks::<5>().0 {
+            let n = |i: usize| t[i].as_u64().unwrap_or(0);
+            if n(0) > 0 {
+                line += n(0);
+                col = n(1);
+            } else {
+                col += n(1);
+            }
+            let Some(Some(tag)) = tags.get(n(3) as usize) else { continue };
+            let a = lsp::pos_to_iter(e.buffer.upcast_ref(), line as u32, col as u32, utf8);
+            let b = lsp::pos_to_iter(e.buffer.upcast_ref(), line as u32, (col + n(2)) as u32, utf8);
+            e.buffer.apply_tag(tag, &a, &b);
+        }
+    });
 }
 
 // ---- occurrences ----

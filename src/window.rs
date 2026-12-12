@@ -1784,6 +1784,7 @@ impl Workbench {
         let scheme = self.scheme_id();
         for e in self.editors.borrow().iter() {
             e.set_scheme(&scheme);
+            crate::intel::update_semantic(e);
         }
         let bg = sourceview5::StyleSchemeManager::default()
             .scheme(&self.scheme_id())
