@@ -191,7 +191,7 @@ mod imp {
 
         fn snapshot_line(&self, snapshot: &gtk::Snapshot, lines: &sourceview5::GutterLines, line: u32) {
             let Some(color) = self.colors.borrow().get(&line).copied() else { return };
-            let (y, h) = lines.line_yrange(line, sourceview5::GutterRendererAlignmentMode::Cell);
+            let (y, h) = crate::view::code_yrange(&*self.obj(), lines, line);
             let size = 10.0f32.min(h as f32 - 2.0);
             let rect = gtk::graphene::Rect::new(3.0, y as f32 + (h as f32 - size) / 2.0, size, size);
             let rounded = gtk::gsk::RoundedRect::from_rect(rect, 2.0);

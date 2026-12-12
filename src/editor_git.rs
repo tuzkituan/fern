@@ -87,7 +87,7 @@ mod imp {
             let layout = obj.create_pango_layout(Some(text));
             layout.set_width(((obj.width() - 16).max(0)) * gtk::pango::SCALE);
             layout.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            let (y, h) = lines.line_yrange(line, sourceview5::GutterRendererAlignmentMode::Cell);
+            let (y, h) = crate::view::code_yrange(&*self.obj(), lines, line);
             let th = layout.pixel_size().1;
             let c = obj.color();
             snapshot.save();

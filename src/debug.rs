@@ -52,7 +52,7 @@ mod imp {
         }
 
         fn snapshot_line(&self, snapshot: &gtk::Snapshot, lines: &sourceview5::GutterLines, line: u32) {
-            let (y, h) = lines.line_yrange(line, sourceview5::GutterRendererAlignmentMode::Cell);
+            let (y, h) = crate::view::code_yrange(&*self.obj(), lines, line);
             let cy = y as f32 + h as f32 / 2.0;
             if self.lines.borrow().contains(&line) {
                 let d = 10.0f32.min(h as f32 - 2.0);

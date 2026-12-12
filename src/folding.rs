@@ -357,7 +357,7 @@ mod imp {
             if !folded && !(self.hover.get() && self.starts.borrow().contains(&line)) {
                 return;
             }
-            let (y, h) = lines.line_yrange(line, sourceview5::GutterRendererAlignmentMode::Cell);
+            let (y, h) = crate::view::code_yrange(&*self.obj(), lines, line);
             let cy = y as f32 + h as f32 / 2.0;
             let cx = 8.0;
             let path = gsk::PathBuilder::new();

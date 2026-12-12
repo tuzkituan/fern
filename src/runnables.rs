@@ -120,7 +120,7 @@ mod imp {
             if !self.lines.borrow().contains(&line) {
                 return;
             }
-            let (y, h) = lines.line_yrange(line, sourceview5::GutterRendererAlignmentMode::Cell);
+            let (y, h) = crate::view::code_yrange(&*self.obj(), lines, line);
             let cy = y as f32 + h as f32 / 2.0;
             let path = gtk::gsk::PathBuilder::new();
             path.move_to(3.0, cy - 5.0);

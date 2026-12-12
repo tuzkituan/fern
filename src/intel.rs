@@ -106,6 +106,11 @@ pub struct State {
     sticky_lines: RefCell<Vec<i32>>,
     pub sticky_on: Cell<bool>,
     pub inlays_on: Cell<bool>,
+    pub lenses_on: Cell<bool>,
+    /// Reference counts by symbol, kept between runs so lenses show at once.
+    lens_counts: RefCell<std::collections::HashMap<(String, u32), usize>>,
+    /// Bumped by each lens run: an older run stops.
+    lens_run: Cell<u32>,
     inlay_timer: RefCell<Option<glib::SourceId>>,
     /// Popovers that close when the caret leaves their line.
     popups: RefCell<Vec<(gtk::Popover, i32)>>,
@@ -146,6 +151,9 @@ impl State {
             sticky_lines: RefCell::default(),
             sticky_on: Cell::new(true),
             inlays_on: Cell::new(true),
+            lenses_on: Cell::new(true),
+            lens_counts: RefCell::default(),
+            lens_run: Cell::new(0),
             inlay_timer: RefCell::default(),
             popups: RefCell::default(),
             bulb,
@@ -210,6 +218,24 @@ pub fn install(e: &Rc<Editor>, vadj: &gtk::Adjustment) {
         place_bulb(&e);
         schedule_inlays(&e);
     });
+
+    // A click on a lens lists the symbol's references.
+    let click = gtk::GestureClick::new();
+    click.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let w = Rc::downgrade(e);
+    click.connect_pressed(move |g, _, x, y| {
+        let Some(e) = w.upgrade() else { return };
+        let (bx, by) = e.view.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
+        let Some(line) = e.view.lens_at(bx, by) else { return };
+        g.set_state(gtk::EventSequenceState::Claimed);
+        let syms = e.intel.symbols.borrow().clone();
+        let Some(sym) = lens_symbols(&syms).into_iter().find(|s| s.sel[0] as i32 == line) else { return };
+        let Some((client, _)) = e.lsp_link() else { return };
+        let it = lsp::pos_to_iter(e.buffer.upcast_ref(), sym.sel[0], sym.sel[1], client.utf8.get());
+        e.buffer.place_cursor(&it);
+        let _ = e.view.activate_action("win.find-references", None);
+    });
+    e.view.add_controller(click);
 
     let w = Rc::downgrade(e);
     e.intel.bulb.connect_clicked(move |_| {
@@ -294,6 +320,7 @@ pub fn update_symbols(e: &Rc<Editor>) {
                 e.intel.symbols.replace(parse_symbols(&v));
                 update_crumbs(&e);
                 update_semantic(&e);
+                update_lenses(&e);
                 let cb = e.intel.on_symbols.borrow().clone();
                 if let Some(cb) = cb {
                     cb();
@@ -519,6 +546,68 @@ pub fn update_sticky(e: &Rc<Editor>) {
         v.add_controller(click);
         bx.append(&v);
     }
+}
+
+// ---- code lens ----
+
+/// Functions, methods and types, at any depth: the symbols that get a lens.
+fn lens_symbols(syms: &[Sym]) -> Vec<Sym> {
+    let mut out = Vec::new();
+    for s in syms {
+        if matches!(s.kind, 5 | 6 | 9 | 10 | 11 | 12 | 23) {
+            out.push(s.clone());
+        }
+        out.extend(lens_symbols(&s.children));
+    }
+    out
+}
+
+fn lens_text(n: usize) -> String {
+    if n == 1 { "1 reference".into() } else { format!("{n} references") }
+}
+
+/// Counts each symbol's references and shows them above it, as VS Code's
+/// reference CodeLens. Counts from the last run show until new ones arrive.
+pub fn update_lenses(e: &Rc<Editor>) {
+    if !e.intel.lenses_on.get() {
+        return;
+    }
+    let Some((client, uri)) = e.lsp_link().filter(|(c, _)| c.has_capability("referencesProvider")) else { return };
+    let syms: Vec<Sym> = lens_symbols(&e.intel.symbols.borrow()).into_iter().take(200).collect();
+    let key = |s: &Sym| (s.name.clone(), s.kind);
+    let shown = move |e: &Editor, syms: &[Sym]| {
+        let counts = e.intel.lens_counts.borrow();
+        let mut lenses: Vec<(i32, String)> = syms.iter().filter_map(|s| Some((s.sel[0] as i32, lens_text(*counts.get(&key(s))?)))).collect();
+        // One lens a line: the outer symbol's.
+        lenses.dedup_by_key(|(line, _)| *line);
+        e.view.set_lenses(lenses);
+    };
+    shown(e, &syms);
+    e.flush_changes();
+    let Some(version) = e.synced_version() else { return };
+    let run = e.intel.lens_run.get() + 1;
+    e.intel.lens_run.set(run);
+    let w = Rc::downgrade(e);
+    glib::spawn_future_local(async move {
+        for (i, s) in syms.iter().enumerate() {
+            let params = json!({
+                "textDocument": {"uri": uri},
+                "position": {"line": s.sel[0], "character": s.sel[1]},
+                "context": {"includeDeclaration": false},
+            });
+            let reply = client.request("textDocument/references", params).await;
+            let Some(e) = w.upgrade() else { return };
+            if e.intel.lens_run.get() != run || e.synced_version() != Some(version) {
+                return;
+            }
+            if let Ok(v) = reply {
+                e.intel.lens_counts.borrow_mut().insert(key(s), v.as_array().map_or(0, Vec::len));
+            }
+            if i % 10 == 9 || i + 1 == syms.len() {
+                shown(&e, &syms);
+            }
+        }
+    });
 }
 
 // ---- semantic coloring ----

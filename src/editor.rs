@@ -154,6 +154,15 @@ impl Editor {
             .insert(&editor.change_gutter, 100);
         sourceview5::prelude::ViewExt::gutter(&editor.view, gtk::TextWindowType::Left).insert(&editor.colors, 50);
         sourceview5::prelude::ViewExt::gutter(&editor.view, gtk::TextWindowType::Left).insert(&editor.breakpoints, -50);
+        // Line numbers sit beside the code, below any lens over the line.
+        let mut child = sourceview5::prelude::ViewExt::gutter(&editor.view, gtk::TextWindowType::Left).first_child();
+        while let Some(w) = child {
+            if let Some(t) = w.downcast_ref::<sourceview5::GutterRendererText>() {
+                t.set_alignment_mode(sourceview5::GutterRendererAlignmentMode::First);
+                t.set_yalign(1.0);
+            }
+            child = w.next_sibling();
+        }
         let weak = Rc::downgrade(&editor);
         editor.colors.connect_pick(move |line| {
             if let Some(e) = weak.upgrade() {
@@ -273,6 +282,11 @@ impl Editor {
         self.intel.sticky_on.set(s.sticky_scroll);
         self.git.on.set(s.inline_blame);
         self.intel.inlays_on.set(s.inlay_hints);
+        // Turned on, they come with the next symbols refresh.
+        self.intel.lenses_on.set(s.code_lens);
+        if !s.code_lens {
+            self.view.set_lenses(Vec::new());
+        }
         if !s.inlay_hints {
             crate::intel::clear_inlays(self);
         }

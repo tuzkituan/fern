@@ -44,6 +44,8 @@ mod imp {
         /// Marks at the start of each folded header line.
         pub folds: RefCell<Vec<gtk::TextMark>>,
         pub line_ends: RefCell<BTreeMap<EndSource, Vec<LineEnd>>>,
+        /// CodeLens: a mark at the start of the line each one sits above.
+        pub lenses: RefCell<Vec<(gtk::TextMark, String)>>,
     }
 
     #[glib::object_subclass]
@@ -78,6 +80,7 @@ mod imp {
                     draw_carets(&view, &self.cursors.borrow(), &snapshot);
                     draw_folds(&view, &self.folds.borrow(), &snapshot);
                     draw_line_ends(&view, &self.line_ends.borrow(), &self.folds.borrow(), &snapshot);
+                    draw_lenses(&view, &self.lenses.borrow(), &snapshot);
                 }
                 _ => {}
             }
@@ -118,6 +121,61 @@ impl FernView {
         map.insert(source, entries);
         drop(map);
         self.queue_draw();
+    }
+
+    /// Shows `text` above each line given (CodeLens), in room made with
+    /// the lines' top spacing.
+    pub fn set_lenses(&self, entries: Vec<(i32, String)>) {
+        let buffer = self.buffer();
+        let current: Vec<(i32, String)> =
+            self.imp().lenses.borrow().iter().map(|(m, t)| (buffer.iter_at_mark(m).line(), t.clone())).collect();
+        if current == entries {
+            return;
+        }
+        let table = buffer.tag_table();
+        let tag = table.lookup("fern-lens").unwrap_or_else(|| {
+            let t = gtk::TextTag::builder().name("fern-lens").build();
+            table.add(&t);
+            t
+        });
+        tag.set_pixels_above_lines(lens_height(self));
+        let (start, end) = buffer.bounds();
+        buffer.remove_tag(&tag, &start, &end);
+        for (m, _) in self.imp().lenses.take() {
+            buffer.delete_mark(&m);
+        }
+        let mut lenses = Vec::new();
+        for (line, text) in entries {
+            let Some(a) = buffer.iter_at_line(line) else { continue };
+            let mut b = a;
+            if !b.ends_line() {
+                b.forward_char();
+            }
+            buffer.apply_tag(&tag, &a, &b);
+            lenses.push((buffer.create_mark(None, &a, true), text));
+        }
+        self.imp().lenses.replace(lenses);
+        self.queue_draw();
+    }
+
+    /// Room above `line` taken by its lens (0 without one).
+    pub fn lens_offset(&self, line: i32) -> i32 {
+        let buffer = self.buffer();
+        let has = self.imp().lenses.borrow().iter().any(|(m, _)| buffer.iter_at_mark(m).line() == line);
+        if has { lens_height(self) } else { 0 }
+    }
+
+    /// The line whose lens is at buffer point (x, y), if any.
+    pub fn lens_at(&self, x: i32, y: i32) -> Option<i32> {
+        let buffer = self.buffer();
+        let h = lens_height(self);
+        self.imp().lenses.borrow().iter().find_map(|(m, text)| {
+            let it = buffer.iter_at_mark(m);
+            let (top, _) = self.line_yrange(&it);
+            let x0 = lens_x(self, &it);
+            let (w, _) = lens_layout(self, text).pixel_size();
+            (y >= top && y < top + h && x >= x0 && x < x0 + w).then(|| it.line())
+        })
     }
 
     pub fn set_folds(&self, headers: Vec<gtk::TextMark>) {
@@ -364,6 +422,56 @@ fn draw_line_ends(view: &FernView, map: &BTreeMap<EndSource, Vec<LineEnd>>, fold
             snapshot.restore();
             x += tw as f32 + cw * 3.0;
         }
+    }
+}
+
+/// A gutter cell's y range less the lens above the line, so gutter marks
+/// line up with the code rather than with code and lens together.
+pub fn code_yrange(r: &impl IsA<sourceview5::GutterRenderer>, lines: &sourceview5::GutterLines, line: u32) -> (i32, i32) {
+    let (y, h) = lines.line_yrange(line, sourceview5::GutterRendererAlignmentMode::Cell);
+    let off = r.view().downcast::<FernView>().map_or(0, |v| v.lens_offset(line as i32));
+    (y + off, h - off)
+}
+
+fn lens_layout(view: &FernView, text: &str) -> gtk::pango::Layout {
+    let layout = view.create_pango_layout(Some(text));
+    let attrs = gtk::pango::AttrList::new();
+    attrs.insert(gtk::pango::AttrFloat::new_scale(0.85));
+    layout.set_attributes(Some(&attrs));
+    layout
+}
+
+fn lens_height(view: &FernView) -> i32 {
+    lens_layout(view, "Ag").pixel_size().1 + 2
+}
+
+/// Lenses line up with the code under them.
+fn lens_x(view: &FernView, line_start: &gtk::TextIter) -> i32 {
+    let mut it = *line_start;
+    while !it.ends_line() && it.char().is_whitespace() {
+        it.forward_char();
+    }
+    view.iter_location(&it).x()
+}
+
+fn draw_lenses(view: &FernView, lenses: &[(gtk::TextMark, String)], snapshot: &gtk::Snapshot) {
+    if lenses.is_empty() {
+        return;
+    }
+    let buffer = view.buffer();
+    let rect = view.visible_rect();
+    let color = fg(view, 0.5);
+    for (m, text) in lenses {
+        let it = buffer.iter_at_mark(m);
+        let (top, h) = view.line_yrange(&it);
+        if top + h < rect.y() || top > rect.y() + rect.height() {
+            continue;
+        }
+        let layout = lens_layout(view, text);
+        snapshot.save();
+        snapshot.translate(&graphene::Point::new(lens_x(view, &it) as f32, top as f32 + 1.0));
+        snapshot.append_layout(&layout, &color);
+        snapshot.restore();
     }
 }
 
