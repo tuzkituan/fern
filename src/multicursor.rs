@@ -370,8 +370,10 @@ pub fn add_next_match(view: &FernView) -> bool {
         }
         let (im, sm) = (b.get_insert(), b.selection_bound());
         let (ci, cs) = (b.iter_at_mark(&im), b.iter_at_mark(&sm));
-        add(view, &ci, &cs);
+        // Primary first: add() skips a spot a cursor already holds, and the
+        // primary still held the old selection.
         b.select_range(&me, &ms);
+        add(view, &ci, &cs);
         view.scroll_to_iter(&mut ms.clone(), 0.1, false, 0.0, 0.0);
         view.queue_draw();
         return true;
