@@ -460,7 +460,7 @@ impl Workbench {
         for (label, action) in [("Open File…", "open-file"), ("Open Folder…", "open-folder"), ("Open Recent…", "open-recent")] {
             let item = gio::MenuItem::new(Some(label), Some(&format!("win.{action}")));
             if let Some(keys) = keymap::keys_for(action).filter(|k| !k.contains(' ')) {
-                item.set_attribute_value("accel", Some(&to_accel(keys).to_variant()));
+                item.set_attribute_value("accel", Some(&to_accel(&keys).to_variant()));
             }
             open_menu.append_item(&item);
         }
@@ -481,7 +481,7 @@ impl Workbench {
                 let item = gio::MenuItem::new(Some(label), Some(action));
                 // Show the VS Code key next to the item; the keymap does the work.
                 if let Some(keys) = keymap::keys_for(action.trim_start_matches("win.")).filter(|k| !k.contains(' ')) {
-                    item.set_attribute_value("accel", Some(&to_accel(keys).to_variant()));
+                    item.set_attribute_value("accel", Some(&to_accel(&keys).to_variant()));
                 }
                 m.append_item(&item);
             }
@@ -572,7 +572,7 @@ impl Workbench {
         {
             let l = gtk::Label::builder().label(*label).halign(gtk::Align::End).build();
             l.add_css_class("dim-label");
-            let k = gtk::Label::builder().label(keymap::keys_for(action).map(keymap::label).unwrap_or_default()).halign(gtk::Align::Start).build();
+            let k = gtk::Label::builder().label(keymap::keys_for(action).map(|k| keymap::label(&k)).unwrap_or_default()).halign(gtk::Align::Start).build();
             k.add_css_class("fern-start-keys");
             hints.attach(&l, 0, i as i32, 1, 1);
             hints.attach(&k, 1, i as i32, 1, 1);

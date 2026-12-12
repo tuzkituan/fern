@@ -1,7 +1,7 @@
 //! The Settings tab (Ctrl+,) and its Keyboard Shortcuts view, in the spirit
 //! of VS Code's settings editor: searchable, applied as you change them.
 
-use crate::keymap::{self, BINDINGS, When};
+use crate::keymap::{self, When};
 use crate::palette::Command;
 use crate::settings::Settings;
 use adw::prelude::*;
@@ -270,30 +270,13 @@ impl SettingsPage {
         let keys_list = gtk::ListBox::new();
         keys_list.add_css_class("boxed-list");
         keys_list.set_selection_mode(gtk::SelectionMode::None);
-        let mut key_rows = Vec::new();
-        for b in BINDINGS {
-            let title = commands
-                .iter()
-                .find(|c| c.action == b.action)
-                .map(|c| c.title.to_string())
-                .unwrap_or_else(|| humanize(b.action));
-            let when = match b.when {
-                When::Global => "everywhere",
-                When::NotTerminal => "not in terminal",
-                When::Editor => "editor has focus",
-            };
-            let row = adw::ActionRow::builder().title(&title).subtitle(when).build();
-            let k = gtk::Label::new(Some(&keymap::label(b.keys)));
-            k.add_css_class("fern-keys");
-            row.add_suffix(&k);
-            keys_list.append(&row);
-            key_rows.push((row, format!("{title} {} {}", keymap::label(b.keys), b.keys).to_lowercase()));
-        }
+        let key_rows: KeyRows = Rc::default();
+        fill_keys(&keys_list, commands, &key_rows, &search);
         let keys_box = gtk::Box::new(gtk::Orientation::Vertical, 12);
         keys_box.set_margin_top(12);
         keys_box.set_margin_bottom(32);
         let note = gtk::Label::builder()
-            .label("Fern uses VS Code's default keybindings. Ctrl+K starts a chord: press it, release, then press the second key.")
+            .label("Fern uses VS Code's default keybindings. Ctrl+K starts a chord: press it, release, then press the second key. Click a command to change its keys; your changes go in keybindings.toml.")
             .wrap(true)
             .xalign(0.0)
             .build();
@@ -344,7 +327,7 @@ impl SettingsPage {
         page.search.connect_search_changed(move |e| {
             let q = e.text().to_lowercase();
             if stack.visible_child_name().as_deref() == Some("keys") {
-                for (row, text) in &key_rows {
+                for (row, text) in key_rows.borrow().iter() {
                     row.set_visible(q.is_empty() || q.split_whitespace().all(|w| text.contains(w)));
                 }
                 return;
@@ -369,6 +352,94 @@ impl SettingsPage {
         self.switcher_settings.set_active(true);
         self.search.grab_focus();
     }
+}
+
+type KeyRows = Rc<RefCell<Vec<(adw::ActionRow, String)>>>;
+
+/// One row per binding in effect, then the commands without keys; a click
+/// on a row asks for new keys.
+fn fill_keys(list: &gtk::ListBox, commands: &'static [Command], rows: &KeyRows, search: &gtk::SearchEntry) {
+    list.remove_all();
+    rows.borrow_mut().clear();
+    let title_of = |action: &str| commands.iter().find(|c| c.action == action).map(|c| c.title.to_string()).unwrap_or_else(|| humanize(action));
+    let bound = keymap::bindings();
+    let mut entries: Vec<(String, String, Option<When>)> = bound.iter().map(|b| (b.action.clone(), b.keys.clone(), Some(b.when))).collect();
+    for c in commands {
+        if !bound.iter().any(|b| b.action == c.action) {
+            entries.push((c.action.to_string(), String::new(), None));
+        }
+    }
+    for (action, keys, when) in entries {
+        let title = title_of(&action);
+        let when = match when {
+            Some(When::Global) => "everywhere",
+            Some(When::NotTerminal) => "not in terminal",
+            Some(When::Editor) => "editor has focus",
+            None => "no keys",
+        };
+        let changed = keymap::is_user(&action);
+        let row = adw::ActionRow::builder()
+            .title(&title)
+            .subtitle(if changed { format!("{when} · changed") } else { when.to_string() })
+            .activatable(true)
+            .build();
+        let k = gtk::Label::new(Some(&keymap::label(&keys)));
+        k.add_css_class("fern-keys");
+        row.add_suffix(&k);
+        let text = format!("{title} {} {keys}", keymap::label(&keys)).to_lowercase();
+        let (l, r, se) = (list.clone(), rows.clone(), search.clone());
+        row.connect_activated(move |row| record_keys(row, &title, &action, l.clone(), commands, r.clone(), se.clone()));
+        list.append(&row);
+        rows.borrow_mut().push((row, text));
+    }
+}
+
+/// Asks for a key press for `action`, VS Code's "Press desired key
+/// combination", and saves it to keybindings.toml.
+fn record_keys(row: &adw::ActionRow, title: &str, action: &str, list: gtk::ListBox, commands: &'static [Command], rows: KeyRows, search: gtk::SearchEntry) {
+    let shown = gtk::Label::builder().label("Press the keys, then Save").build();
+    shown.add_css_class("title-2");
+    let dialog = adw::AlertDialog::builder().heading(title).extra_child(&shown).build();
+    dialog.add_responses(&[("cancel", "Cancel"), ("remove", "Remove Keys"), ("reset", "Reset to Default"), ("save", "Save")]);
+    dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+    dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+    dialog.set_response_enabled("save", false);
+    dialog.set_response_enabled("reset", keymap::is_user(action));
+    let recorded: Rc<RefCell<Option<String>>> = Rc::default();
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let (rec, label, d) = (recorded.clone(), shown.clone(), dialog.clone());
+    keys.connect_key_pressed(move |c, keyval, keycode, state| {
+        // Escape still cancels; a bare Enter still picks the default.
+        if matches!(keyval, gtk::gdk::Key::Escape) || (matches!(keyval, gtk::gdk::Key::Return) && (state & gtk::gdk::ModifierType::CONTROL_MASK).is_empty()) {
+            return gtk::glib::Propagation::Proceed;
+        }
+        if let Some(k) = keymap::stroke_keys(c, keyval, keycode, state) {
+            label.set_label(&keymap::label(&k));
+            rec.replace(Some(k));
+            d.set_response_enabled("save", true);
+            d.set_default_response(Some("save"));
+        }
+        gtk::glib::Propagation::Stop
+    });
+    dialog.add_controller(keys);
+    keymap::set_recording(true);
+    let action = action.to_string();
+    dialog.connect_response(None, move |_, response| {
+        keymap::set_recording(false);
+        let result = match response {
+            "save" => recorded.borrow().clone().map(|k| keymap::set_user(&action, Some(&k))),
+            "remove" => Some(keymap::set_user(&action, Some(""))),
+            "reset" => Some(keymap::set_user(&action, None)),
+            _ => None,
+        };
+        if result.is_some() {
+            fill_keys(&list, commands, &rows, &search);
+            // The new rows follow the search still typed.
+            search.emit_by_name::<()>("search-changed", &[]);
+        }
+    });
+    dialog.present(Some(row));
 }
 
 fn humanize(action: &str) -> String {

@@ -5,7 +5,9 @@
 
 use adw::prelude::*;
 use gtk::{gdk, glib};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -259,9 +261,118 @@ pub fn label(keys: &str) -> String {
         .join(" ")
 }
 
+/// A binding in effect: a default, or the user's from keybindings.toml.
+#[derive(Clone, Debug)]
+pub struct Active {
+    pub keys: String,
+    pub action: String,
+    pub when: When,
+}
+
+thread_local! {
+    static ACTIVE: RefCell<Vec<(Vec<Stroke>, Active)>> = RefCell::new(compute(&user_map()));
+    /// While the Keyboard Shortcuts view records keys, they run nothing.
+    static RECORDING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The user's keybindings: action = keys, where "" removes the default.
+pub fn user_path() -> PathBuf {
+    glib::user_config_dir().join("fern").join("keybindings.toml")
+}
+
+fn user_map() -> BTreeMap<String, String> {
+    std::fs::read_to_string(user_path()).ok().and_then(|t| toml::from_str(&t).ok()).unwrap_or_default()
+}
+
+/// The defaults, with each action the user rebound taking only the user's keys.
+fn compute(user: &BTreeMap<String, String>) -> Vec<(Vec<Stroke>, Active)> {
+    let mut out: Vec<Active> = BINDINGS
+        .iter()
+        .filter(|b| !user.contains_key(b.action))
+        .map(|b| Active { keys: b.keys.into(), action: b.action.into(), when: b.when })
+        .collect();
+    for (action, keys) in user {
+        let keys = keys.trim().to_lowercase();
+        if keys.is_empty() {
+            continue;
+        }
+        let when = BINDINGS.iter().find(|b| b.action == action).map_or(NotTerminal, |b| b.when);
+        out.push(Active { keys, action: action.clone(), when });
+    }
+    out.into_iter().map(|a| (parse(&a.keys), a)).collect()
+}
+
+pub fn bindings() -> Vec<Active> {
+    ACTIVE.with(|a| a.borrow().iter().map(|(_, b)| b.clone()).collect())
+}
+
+/// Whether the user changed `action`'s keys (or removed them).
+pub fn is_user(action: &str) -> bool {
+    user_map().contains_key(action)
+}
+
+/// Binds `action` to `keys` ("" for none), or back to its default with None.
+pub fn set_user(action: &str, keys: Option<&str>) -> std::io::Result<()> {
+    let mut map = user_map();
+    match keys {
+        Some(k) => map.insert(action.to_string(), k.to_string()),
+        None => map.remove(action),
+    };
+    let body = toml::to_string(&map).map_err(std::io::Error::other)?;
+    let path = user_path();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(&path, format!("# Fern keybindings: action = \"keys\". An empty string removes the default.\n{body}"))?;
+    ACTIVE.with(|a| a.replace(compute(&map)));
+    Ok(())
+}
+
+pub fn set_recording(on: bool) {
+    RECORDING.with(|r| r.set(on));
+}
+
 /// The first binding of an action, for menus and the palette.
-pub fn keys_for(action: &str) -> Option<&'static str> {
-    BINDINGS.iter().find(|b| b.action == action).map(|b| b.keys)
+pub fn keys_for(action: &str) -> Option<String> {
+    ACTIVE.with(|a| a.borrow().iter().find(|(_, b)| b.action == action).map(|(_, b)| b.keys.clone()))
+}
+
+/// A key press as binding text, like "ctrl+shift+k"; None for a lone modifier.
+pub fn stroke_keys(c: &gtk::EventControllerKey, keyval: gdk::Key, keycode: u32, state: gdk::ModifierType) -> Option<String> {
+    (!is_modifier(keyval)).then(|| stroke_text(base_key(c, keyval, keycode), state & MODS))
+}
+
+fn stroke_text(key: gdk::Key, mods: gdk::ModifierType) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for (m, name) in [
+        (gdk::ModifierType::CONTROL_MASK, "ctrl"),
+        (gdk::ModifierType::SHIFT_MASK, "shift"),
+        (gdk::ModifierType::ALT_MASK, "alt"),
+        (gdk::ModifierType::SUPER_MASK, "super"),
+    ] {
+        if mods.contains(m) {
+            parts.push(name.into());
+        }
+    }
+    let name = key.name().map(|n| n.to_string()).unwrap_or_default();
+    // The reverse of key_name.
+    let word = match name.as_str() {
+        "grave" => "`",
+        "equal" => "=",
+        "minus" => "-",
+        "slash" => "/",
+        "backslash" => "\\",
+        "comma" => ",",
+        "period" => ".",
+        "bracketleft" => "[",
+        "bracketright" => "]",
+        "Return" => "enter",
+        "Page_Up" => "pageup",
+        "Page_Down" => "pagedown",
+        n => n,
+    };
+    parts.push(word.to_lowercase());
+    parts.join("+")
 }
 
 pub struct Keymap {
@@ -285,11 +396,10 @@ impl Keymap {
         status: impl Fn(Option<String>) + 'static,
     ) {
         let keymap = Rc::new(Keymap { pending: RefCell::default(), pending_label: RefCell::default() });
-        let parsed: Vec<(Vec<Stroke>, &Binding)> = BINDINGS.iter().map(|b| (parse(b.keys), b)).collect();
         let controller = gtk::EventControllerKey::new();
         controller.set_propagation_phase(gtk::PropagationPhase::Capture);
         controller.connect_key_pressed(move |c, keyval, keycode, state| {
-            if is_modifier(keyval) {
+            if is_modifier(keyval) || RECORDING.with(Cell::get) {
                 return glib::Propagation::Proceed;
             }
             let stroke = Stroke { key: base_key(c, keyval, keycode), mods: state & MODS };
@@ -301,12 +411,18 @@ impl Keymap {
                 When::Editor => ctx.in_editor,
             };
 
+            // Actions are cloned out first: running one may rebind keys.
             if let Some(first) = keymap.pending.take() {
                 status(None);
-                let hit = parsed.iter().find(|(s, b)| s.len() == 2 && s[0] == first && s[1] == stroke && allowed(b.when));
+                let hit = ACTIVE.with(|a| {
+                    a.borrow()
+                        .iter()
+                        .find(|(s, b)| s.len() == 2 && s[0] == first && s[1] == stroke && allowed(b.when))
+                        .map(|(_, b)| b.action.clone())
+                });
                 match hit {
-                    Some((_, b)) => {
-                        run(b.action);
+                    Some(action) => {
+                        run(&action);
                     }
                     None => {
                         let first = keymap.pending_label.borrow().clone();
@@ -316,7 +432,7 @@ impl Keymap {
                 return glib::Propagation::Stop;
             }
 
-            let starts_chord = parsed.iter().any(|(s, b)| s.len() == 2 && s[0] == stroke && allowed(b.when));
+            let starts_chord = ACTIVE.with(|a| a.borrow().iter().any(|(s, b)| s.len() == 2 && s[0] == stroke && allowed(b.when)));
             if starts_chord {
                 let l = stroke_label(&stroke);
                 status(Some(format!("({l}) was pressed. Waiting for second key of chord…")));
@@ -324,8 +440,11 @@ impl Keymap {
                 keymap.pending.replace(Some(stroke));
                 return glib::Propagation::Stop;
             }
-            for (s, b) in &parsed {
-                if s.len() == 1 && s[0] == stroke && allowed(b.when) && run(b.action) {
+            let actions: Vec<String> = ACTIVE.with(|a| {
+                a.borrow().iter().filter(|(s, b)| s.len() == 1 && s[0] == stroke && allowed(b.when)).map(|(_, b)| b.action.clone()).collect()
+            });
+            for action in actions {
+                if run(&action) {
                     return glib::Propagation::Stop;
                 }
             }
@@ -415,6 +534,26 @@ fn stroke_label(s: &Stroke) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recorded_keys_parse_back() {
+        let ctrl_shift = gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK;
+        for (key, mods) in [(gdk::Key::k, ctrl_shift), (gdk::Key::grave, gdk::ModifierType::CONTROL_MASK), (gdk::Key::F5, gdk::ModifierType::empty())] {
+            let text = stroke_text(key, mods);
+            assert_eq!(parse_stroke(&text), Stroke { key, mods }, "{text}");
+        }
+        assert_eq!(stroke_text(gdk::Key::bracketleft, gdk::ModifierType::CONTROL_MASK), "ctrl+[");
+    }
+
+    #[test]
+    fn user_keys_replace_the_default() {
+        let user = BTreeMap::from([("quick-open".to_string(), "ctrl+e".to_string()), ("toggle-wrap".to_string(), String::new())]);
+        let active = compute(&user);
+        let keys = |action: &str| active.iter().filter(|(_, b)| b.action == action).map(|(_, b)| b.keys.clone()).collect::<Vec<_>>();
+        assert_eq!(keys("quick-open"), ["ctrl+e"]);
+        assert!(keys("toggle-wrap").is_empty());
+        assert_eq!(keys("command-palette"), ["ctrl+shift+p", "f1"]);
+    }
 
     #[test]
     fn labels_read_like_vscode() {

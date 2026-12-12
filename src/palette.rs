@@ -61,7 +61,7 @@ fn row_with_keys(title: &str, subtitle: &str, icon: Option<&gtk::gio::Icon>, key
 }
 
 fn accel_label(action: &str) -> String {
-    crate::keymap::keys_for(action).map(crate::keymap::label).unwrap_or_default()
+    crate::keymap::keys_for(action).map(|k| crate::keymap::label(&k)).unwrap_or_default()
 }
 
 pub fn show(
