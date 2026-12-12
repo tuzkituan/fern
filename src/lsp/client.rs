@@ -125,6 +125,7 @@ impl Client {
                         "hover": {"contentFormat": ["plaintext", "markdown"]},
                         "definition": {"linkSupport": true},
                         "references": {},
+                        "documentHighlight": {},
                         "documentSymbol": {"hierarchicalDocumentSymbolSupport": true},
                         "foldingRange": {"lineFoldingOnly": true},
                         "signatureHelp": {"signatureInformation": {"parameterInformation": {"labelOffsetSupport": true}, "activeParameterSupport": true}},

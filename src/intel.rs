@@ -194,6 +194,7 @@ pub fn install(e: &Rc<Editor>, vadj: &gtk::Adjustment) {
             e.intel.caret_timer.take();
             update_crumbs(&e);
             update_bulb(&e);
+            update_occurrences(&e);
             let cb = e.intel.on_caret.borrow().clone();
             if let Some(cb) = cb {
                 cb();
@@ -517,6 +518,85 @@ pub fn update_sticky(e: &Rc<Editor>) {
         v.add_controller(click);
         bx.append(&v);
     }
+}
+
+// ---- occurrences ----
+
+/// Marks the other uses of the symbol under the caret, as VS Code: the
+/// language server's document highlights, else the same whole word.
+fn update_occurrences(e: &Rc<Editor>) {
+    let table = e.buffer.tag_table();
+    let tag = table.lookup("fern-occurrence").unwrap_or_else(|| {
+        let t = gtk::TextTag::builder().name("fern-occurrence").background_rgba(&gdk::RGBA::new(0.5, 0.5, 0.5, 0.25)).build();
+        table.add(&t);
+        t
+    });
+    let (start, end) = e.buffer.bounds();
+    e.buffer.remove_tag(&tag, &start, &end);
+    if e.buffer.has_selection() {
+        return;
+    }
+    let at = caret(e);
+    let Some((word_start, word_end)) = word_at(&at) else { return };
+    let offset = at.offset();
+    let Some((client, uri)) = e.lsp_link().filter(|(c, _)| c.has_capability("documentHighlightProvider")) else {
+        let word = word_start.text(&word_end).to_string();
+        for (a, b) in word_matches(e.buffer.upcast_ref(), &word) {
+            e.buffer.apply_tag(&tag, &a, &b);
+        }
+        return;
+    };
+    let utf8 = client.utf8.get();
+    let pos = lsp::iter_to_pos(&at, utf8);
+    e.flush_changes();
+    let w = Rc::downgrade(e);
+    glib::spawn_future_local(async move {
+        let reply = client.request("textDocument/documentHighlight", json!({"textDocument": {"uri": uri}, "position": pos})).await;
+        let Some(e) = w.upgrade() else { return };
+        let Ok(Value::Array(list)) = reply else { return };
+        if caret(&e).offset() != offset || e.buffer.has_selection() {
+            return;
+        }
+        for h in &list {
+            let (a, b) = lsp::providers::range_iters(e.buffer.upcast_ref(), lsp::parse_range(&h["range"]), utf8);
+            e.buffer.apply_tag(&tag, &a, &b);
+        }
+    });
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// The identifier the caret touches, if any.
+fn word_at(at: &gtk::TextIter) -> Option<(gtk::TextIter, gtk::TextIter)> {
+    let (mut start, mut end) = (*at, *at);
+    while start.backward_char() {
+        if !is_word_char(start.char()) {
+            start.forward_char();
+            break;
+        }
+    }
+    while is_word_char(end.char()) && end.forward_char() {}
+    (start != end).then_some((start, end))
+}
+
+/// Whole-word matches of `word`, at most a few hundred.
+fn word_matches(buffer: &gtk::TextBuffer, word: &str) -> Vec<(gtk::TextIter, gtk::TextIter)> {
+    let mut out = Vec::new();
+    let mut from = buffer.start_iter();
+    while let Some((a, b)) = from.forward_search(word, gtk::TextSearchFlags::TEXT_ONLY, None) {
+        let mut before = a;
+        let left_ok = !before.backward_char() || !is_word_char(before.char());
+        if left_ok && !is_word_char(b.char()) {
+            out.push((a, b));
+            if out.len() >= 500 {
+                break;
+            }
+        }
+        from = b;
+    }
+    out
 }
 
 // ---- inlay hints ----
