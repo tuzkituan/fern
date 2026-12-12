@@ -113,6 +113,7 @@ pub const BINDINGS: &[Binding] = &[
     b("ctrl+shift+f10", "peek-definition", Editor),
     b("shift+f12", "find-references", Editor),
     b("shift+alt+f12", "find-references", Editor),
+    b("shift+alt+h", "call-hierarchy", Editor),
     b("ctrl+t", "workspace-symbols", NotTerminal),
     b("ctrl+.", "quick-fix", Editor),
     b("ctrl+shift+space", "signature-help", Editor),

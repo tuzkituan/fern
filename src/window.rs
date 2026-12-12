@@ -94,6 +94,7 @@ pub const COMMANDS: &[Command] = &[
     Command { title: "Add Cursors to Line Ends", action: "cursors-line-ends" },
     Command { title: "Peek Definition", action: "peek-definition" },
     Command { title: "Find All References", action: "find-references" },
+    Command { title: "Calls: Show Call Hierarchy", action: "call-hierarchy" },
     Command { title: "Go to Symbol in Workspace", action: "workspace-symbols" },
     Command { title: "Quick Fix", action: "quick-fix" },
     Command { title: "Trigger Parameter Hints", action: "signature-help" },
@@ -1097,7 +1098,7 @@ impl Workbench {
             "rename", "complete", "find", "replace", "find-next", "find-prev", "goto-symbol", "goto-definition",
             "next-problem", "prev-problem", "save", "save-as", "add-cursor-above", "add-cursor-below",
             "select-all-matches", "cursor-undo", "cursors-line-ends", "paste", "fold", "unfold", "fold-all",
-            "unfold-all", "fold-recursive", "unfold-recursive", "quick-fix", "signature-help", "find-references",
+            "unfold-all", "fold-recursive", "unfold-recursive", "quick-fix", "signature-help", "find-references", "call-hierarchy",
             "peek-definition", "next-change", "prev-change", "expand-selection", "shrink-selection",
         ];
         if editor_cmds.contains(&name) && editor.is_none() {
@@ -1220,6 +1221,7 @@ impl Workbench {
             "goto-definition" => self.goto_definition(),
             "peek-definition" => self.peek_definition(),
             "find-references" => self.find_references(),
+            "call-hierarchy" => self.call_hierarchy(),
             "workspace-symbols" => self.workspace_symbols(),
             "split-editor" => self.split_editor(),
             "run-app" => self.run_app(),
@@ -3359,6 +3361,40 @@ impl Workbench {
             summary.add_css_class("dim-label");
             wb.references.append(&summary);
             wb.references.append(&list);
+            wb.show_panel_page("references");
+        });
+    }
+
+    fn call_hierarchy(self: &Rc<Self>) {
+        let Some(editor) = self.active_editor() else { return };
+        let Some((client, uri)) = editor.lsp_link().filter(|(c, _)| c.has_capability("callHierarchyProvider")) else {
+            self.toast("Call hierarchy is not available for this file");
+            return;
+        };
+        editor.flush_changes();
+        let iter = editor.buffer.iter_at_mark(&editor.buffer.get_insert());
+        let utf8 = client.utf8.get();
+        let pos = lsp::iter_to_pos(&iter, utf8);
+        let w = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let reply = client.request("textDocument/prepareCallHierarchy", json!({"textDocument": {"uri": uri}, "position": pos})).await;
+            let Some(wb) = w.upgrade() else { return };
+            let Some(item) = reply.ok().and_then(|v| v.as_array()?.first().cloned()) else {
+                wb.toast("No call hierarchy here");
+                return;
+            };
+            let w2 = Rc::downgrade(&wb);
+            let open: Rc<dyn Fn(&Path, u32, u32)> = Rc::new(move |p, l, c| {
+                let Some(wb) = w2.upgrade() else { return };
+                if let Some(t) = wb.open_file(p) {
+                    let it = lsp::pos_to_iter(t.buffer.upcast_ref(), l, c, utf8);
+                    t.goto(it.line(), it.line_offset());
+                }
+            });
+            while let Some(c) = wb.references.first_child() {
+                wb.references.remove(&c);
+            }
+            wb.references.append(&crate::calls::view(client, item, open));
             wb.show_panel_page("references");
         });
     }

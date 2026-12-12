@@ -126,6 +126,7 @@ impl Client {
                         "definition": {"linkSupport": true},
                         "references": {},
                         "documentHighlight": {},
+                        "callHierarchy": {},
                         "semanticTokens": {"requests": {"full": true}, "tokenTypes": crate::intel::SEMANTIC_TYPES, "tokenModifiers": [], "formats": ["relative"]},
                         "documentSymbol": {"hierarchicalDocumentSymbolSupport": true},
                         "foldingRange": {"lineFoldingOnly": true},
