@@ -19,6 +19,7 @@ mod folding;
 mod git;
 mod intel;
 mod keymap;
+mod linked;
 mod logs;
 mod lsp;
 mod tasks;

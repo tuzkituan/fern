@@ -268,6 +268,7 @@ impl Editor {
         editor.view.add_controller(drag);
 
         crate::intel::install(&editor, &vadj);
+        crate::linked::install(&editor);
         crate::editor_git::install(&editor);
         crate::conflicts::install(&editor);
         crate::runnables::install(&editor);
