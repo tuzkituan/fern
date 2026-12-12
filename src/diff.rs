@@ -387,33 +387,50 @@ impl DiffView {
 
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         header.add_css_class("fern-findbar");
-        let captions = gtk::Box::builder().homogeneous(true).hexpand(true).build();
+        let captions = gtk::Box::builder().hexpand(true).build();
         let caption = |t: &str| {
-            let l = gtk::Label::builder().label(t).xalign(0.0).hexpand(true).build();
+            let l = gtk::Label::builder().label(t).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).build();
             l.add_css_class("caption-heading");
             l.add_css_class("dim-label");
             l
         };
-        if !only_new {
-            captions.append(&caption(labels.0));
-        }
-        if !only_old {
-            captions.append(&caption(labels.1));
-        }
+        let left_caption = caption(labels.0);
+        let right_caption = caption(labels.1);
+        right_caption.set_hexpand(true);
+        left_caption.set_visible(!only_new);
+        right_caption.set_visible(!only_old);
+        left_caption.set_hexpand(only_old);
+        captions.append(&left_caption);
+        captions.append(&right_caption);
         header.append(&captions);
         let open = gtk::Button::builder().icon_name("document-open-symbolic").tooltip_text("Open File").build();
         open.add_css_class("flat");
         open.connect_clicked(move |_| on_open());
         header.append(&open);
 
-        let sides = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        sides.set_homogeneous(true);
-        sides.append(&ls);
-        sides.append(&rs);
+        // A hidden side leaves the other the whole width and no divider.
+        let sides = gtk::Paned::builder()
+            .start_child(&ls)
+            .end_child(&rs)
+            .shrink_start_child(false)
+            .shrink_end_child(false)
+            .wide_handle(false)
+            .hexpand(true)
+            .build();
         ls.set_visible(!only_new);
         rs.set_visible(!only_old);
-        ls.add_css_class("fern-diff-left");
-        sides.set_hexpand(true);
+        if !only_new && !only_old {
+            // The old side's caption ends where the divider is (less the header's padding).
+            sides.connect_position_notify(move |p| left_caption.set_width_request((p.position() - 6).max(0)));
+            // Half each once the view has a width.
+            sides.add_tick_callback(|p, _| {
+                if p.width() == 0 {
+                    return glib::ControlFlow::Continue;
+                }
+                p.set_position(p.width() / 2);
+                glib::ControlFlow::Break
+            });
+        }
         let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         body.append(&sides);
         body.append(&overview(&lk, &rk, &ls.vadjustment()));

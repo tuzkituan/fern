@@ -126,13 +126,6 @@ pub struct DebugView {
     pub eval: gtk::Entry,
 }
 
-fn section(title: &str) -> gtk::Label {
-    let l = gtk::Label::builder().label(title).xalign(0.0).margin_start(10).margin_top(8).margin_bottom(2).build();
-    l.add_css_class("heading");
-    l.add_css_class("caption");
-    l
-}
-
 impl DebugView {
     pub fn new() -> Rc<DebugView> {
         let title = gtk::Label::builder().label("RUN AND DEBUG").xalign(0.0).hexpand(true).build();
@@ -208,22 +201,22 @@ impl DebugView {
         let vars_scroll = gtk::ScrolledWindow::builder().child(&vars).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
         let stack = gtk::ListBox::new();
         stack.add_css_class("navigation-sidebar");
-        let stack_scroll = gtk::ScrolledWindow::builder().child(&stack).min_content_height(120).hscrollbar_policy(gtk::PolicyType::Never).build();
+        let stack_scroll = gtk::ScrolledWindow::builder().child(&stack).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
         let breakpoints = gtk::ListBox::new();
         breakpoints.add_css_class("navigation-sidebar");
         breakpoints.set_selection_mode(gtk::SelectionMode::None);
-        let bp_scroll = gtk::ScrolledWindow::builder().child(&breakpoints).min_content_height(90).hscrollbar_policy(gtk::PolicyType::Never).build();
+        let bp_scroll = gtk::ScrolledWindow::builder().child(&breakpoints).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
 
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
         widget.append(&header);
         widget.append(&bar);
         widget.append(&status);
-        widget.append(&section("VARIABLES"));
-        widget.append(&vars_scroll);
-        widget.append(&section("CALL STACK"));
-        widget.append(&stack_scroll);
-        widget.append(&section("BREAKPOINTS"));
-        widget.append(&bp_scroll);
+        let section = |title, content: &gtk::ScrolledWindow| crate::outline::section(title, true, content.upcast_ref()).upcast::<gtk::Widget>();
+        widget.append(&crate::outline::split_sections(&[
+            section("VARIABLES", &vars_scroll),
+            section("CALL STACK", &stack_scroll),
+            section("BREAKPOINTS", &bp_scroll),
+        ]));
 
         let output = gtk::TextView::builder().editable(false).cursor_visible(false).monospace(true).wrap_mode(gtk::WrapMode::WordChar).build();
         output.set_left_margin(12);

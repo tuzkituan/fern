@@ -517,7 +517,6 @@ impl ScmPanel {
             .build();
         let repo = gtk::Box::new(gtk::Orientation::Vertical, 0);
         repo.append(&compose);
-        repo.append(&scrolled);
         // COMMITS: the recent history, as VS Code's Source Control Graph.
         let commits = gtk::ListBox::new();
         commits.add_css_class("navigation-sidebar");
@@ -526,11 +525,11 @@ impl ScmPanel {
             &gtk::ScrolledWindow::builder()
                 .child(&commits)
                 .hscrollbar_policy(gtk::PolicyType::Never)
-                .height_request(220)
                 .vexpand(true)
                 .build(),
         );
-        repo.append(&crate::outline::section("COMMITS", false, commits_box.upcast_ref()));
+        let commits_section = crate::outline::section("COMMITS", false, commits_box.upcast_ref());
+        repo.append(&crate::outline::split_sections(&[scrolled.upcast(), commits_section.upcast()]));
 
         let init = gtk::Button::builder().label("Initialize Repository").halign(gtk::Align::Center).build();
         init.add_css_class("pill");

@@ -216,7 +216,6 @@ const CSS: &str = "
 .fern-conflict-actions button { min-height: 0; padding: 0 6px; font-size: 0.85em; }
 .fern-overview { border-left: 1px solid var(--fern-line); }
 .fern-tabbar, .fern-tabbar > revealer > box { background-color: var(--fern-bg); box-shadow: inset 0 -1px var(--fern-line); }
-.fern-diff-left { border-right: 1px solid var(--fern-line); }
 .fern-settings { background-color: var(--fern-bg); }
 .fern-logs { font-family: monospace; background: none; }
 .fern-log-line { padding: 0 12px; }
@@ -242,6 +241,8 @@ popover.fern-peek.error > contents { border-top: 2px solid #e01b24; }
 popover.fern-peek.warning > contents { border-top: 2px solid #e5a50a; }
 .fern-group-active .fern-tabbar { box-shadow: inset 0 2px 0 alpha(var(--accent-bg-color), 0.7); }
 .fern-section { border-top: 1px solid var(--fern-line); }
+/* The divider above draws this line already. */
+.fern-split-after > .fern-section:first-child { border-top: none; }
 .fern-section-header { border-radius: 0; padding: 2px 6px; min-height: 22px; }
 .fern-section-header label { font-size: 0.8em; }
 .fern-mini { min-height: 18px; min-width: 18px; padding: 0; }
@@ -260,7 +261,6 @@ popover.fern-peek.warning > contents { border-top: 2px solid #e5a50a; }
 .fern-git-conflict { color: var(--error-color); }
 .fern-strike { text-decoration: line-through; }
 .fern-commit-message { background: transparent; }
-.fern-diff-left { border-right: 1px solid var(--border-color); }
 .fern-keys { font-size: 0.85em; opacity: 0.7; }
 .fern-find { background-color: var(--popover-bg-color); border-radius: 10px; padding: 4px; margin: 6px 18px 0 0; box-shadow: 0 2px 8px rgba(0,0,0,0.25), 0 0 0 1px var(--border-color); }
 .fern-find button { min-width: 26px; min-height: 26px; padding: 0 4px; }

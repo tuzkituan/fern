@@ -55,6 +55,97 @@ pub fn section(title: &str, expanded: bool, content: &gtk::Widget) -> gtk::Box {
     bx
 }
 
+/// Stacks sidebar parts with draggable dividers between the open ones, as
+/// VS Code's split views. A `section()` that is folded keeps only its header
+/// and rides along with the open part below it (or above, if it is last).
+/// A section whose scroller propagates its natural height starts at that
+/// height and leaves the slack to the others.
+pub fn split_sections(parts: &[gtk::Widget]) -> gtk::Box {
+    let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    outer.set_vexpand(true);
+    let parts: Rc<Vec<gtk::Widget>> = Rc::new(parts.to_vec());
+    // The content whose visibility says whether a section is open.
+    let content = |w: &gtk::Widget| w.has_css_class("fern-section").then(|| w.last_child()).flatten();
+    let sized = move |w: &gtk::Widget| content(w).and_downcast::<gtk::ScrolledWindow>().is_some_and(|s| s.propagates_natural_height());
+    let paneds: Rc<RefCell<Vec<gtk::Paned>>> = Rc::default();
+    let layout = {
+        let (outer, parts, paneds) = (outer.clone(), parts.clone(), paneds.clone());
+        move || {
+            for p in paneds.borrow_mut().drain(..) {
+                p.set_focus_child(None::<&gtk::Widget>);
+            }
+            for w in parts.iter() {
+                if let Some(b) = w.parent().and_downcast::<gtk::Box>() {
+                    b.remove(w);
+                }
+            }
+            while let Some(c) = outer.first_child() {
+                outer.remove(&c);
+            }
+            // Each block, and whether it keeps its natural height.
+            let mut blocks: Vec<(gtk::Box, bool)> = Vec::new();
+            let mut folded: Vec<&gtk::Widget> = Vec::new();
+            for w in parts.iter() {
+                let open = content(w).is_none_or(|c| c.is_visible());
+                w.set_vexpand(open);
+                if !open {
+                    folded.push(w);
+                    continue;
+                }
+                let block = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                if !blocks.is_empty() {
+                    block.add_css_class("fern-split-after");
+                }
+                for f in folded.drain(..) {
+                    block.append(f);
+                }
+                block.append(w);
+                blocks.push((block, sized(w)));
+            }
+            if blocks.is_empty() {
+                blocks.push((gtk::Box::new(gtk::Orientation::Vertical, 0), false));
+            }
+            let last = &blocks.last().unwrap().0;
+            for f in folded {
+                last.append(f);
+            }
+            let mut top: gtk::Widget = blocks.pop().unwrap().0.upcast();
+            for (b, keep) in blocks.iter().rev() {
+                let p = gtk::Paned::builder()
+                    .orientation(gtk::Orientation::Vertical)
+                    .start_child(b)
+                    .end_child(&top)
+                    .resize_start_child(!keep)
+                    .shrink_start_child(false)
+                    .shrink_end_child(false)
+                    .wide_handle(false)
+                    .vexpand(true)
+                    .build();
+                paneds.borrow_mut().push(p.clone());
+                top = p.upcast();
+            }
+            outer.append(&top);
+        }
+    };
+    layout();
+    // Relay out after a fold, once the click that caused it is done.
+    let layout = Rc::new(layout);
+    let queued = Rc::new(std::cell::Cell::new(false));
+    for c in parts.iter().filter_map(content) {
+        let (layout, queued) = (layout.clone(), queued.clone());
+        c.connect_visible_notify(move |_| {
+            if !queued.replace(true) {
+                let (layout, queued) = (layout.clone(), queued.clone());
+                glib::idle_add_local_once(move || {
+                    queued.set(false);
+                    layout();
+                });
+            }
+        });
+    }
+    outer
+}
+
 /// Short glyph and color class for a symbol kind, after VS Code's icons.
 fn kind_glyph(kind: u32) -> (&'static str, &'static str) {
     match kind {
@@ -75,7 +166,14 @@ impl Sections {
         let open_list = gtk::ListBox::new();
         open_list.add_css_class("navigation-sidebar");
         open_list.set_selection_mode(gtk::SelectionMode::None);
-        let open_box = section("OPEN EDITORS", false, open_list.upcast_ref());
+        // Scrolls, so its divider can make it shorter than its rows.
+        let open_scroll = gtk::ScrolledWindow::builder()
+            .child(&open_list)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .max_content_height(234)
+            .build();
+        let open_box = section("OPEN EDITORS", false, open_scroll.upcast_ref());
 
         let outline_list = gtk::ListBox::new();
         outline_list.add_css_class("navigation-sidebar");
@@ -101,13 +199,7 @@ impl Sections {
         outline_content.set_vexpand(true);
         let outline_box = section("OUTLINE", false, outline_content.upcast_ref());
 
-        let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        widget.append(&open_box);
-        widget.append(tree);
-        widget.append(&outline_box);
-        // The outline shares the height with the tree while it is open.
-        let ob = outline_box.clone();
-        outline_content.connect_visible_notify(move |c| ob.set_vexpand(c.is_visible()));
+        let widget = split_sections(&[open_box.clone().upcast(), tree.clone(), outline_box.upcast()]);
 
         Rc::new(Sections {
             widget,
