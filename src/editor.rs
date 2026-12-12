@@ -223,8 +223,11 @@ impl Editor {
         let weak = Rc::downgrade(&editor);
         click.connect_pressed(move |g, _, x, y| {
             let Some(e) = weak.upgrade() else { return };
-            let alt = g.current_event_state().contains(gtk::gdk::ModifierType::ALT_MASK);
-            if alt {
+            let state = g.current_event_state();
+            let alt = state.contains(gtk::gdk::ModifierType::ALT_MASK);
+            if alt && state.contains(gtk::gdk::ModifierType::SHIFT_MASK) {
+                // Shift+Alt+drag: column selection, below.
+            } else if alt {
                 let (bx, by) = e.view.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
                 if let Some(it) = e.view.iter_at_location(bx, by) {
                     multicursor::toggle_at(&e.view, &it);
@@ -235,6 +238,34 @@ impl Editor {
             }
         });
         editor.view.add_controller(click);
+
+        // Shift+Alt+drag selects a column: a cursor on each line.
+        let drag = gtk::GestureDrag::new();
+        drag.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let from: Rc<Cell<Option<(i32, i32)>>> = Rc::default();
+        let (weak, f) = (Rc::downgrade(&editor), from.clone());
+        drag.connect_drag_begin(move |g, x, y| {
+            let Some(e) = weak.upgrade() else { return };
+            let box_mods = gtk::gdk::ModifierType::SHIFT_MASK | gtk::gdk::ModifierType::ALT_MASK;
+            if !g.current_event_state().contains(box_mods) {
+                f.set(None);
+                g.set_state(gtk::EventSequenceState::Denied);
+                return;
+            }
+            g.set_state(gtk::EventSequenceState::Claimed);
+            let start = e.view.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
+            f.set(Some(start));
+            multicursor::box_select(&e.view, start, start);
+            e.view.grab_focus();
+        });
+        let (weak, f) = (Rc::downgrade(&editor), from);
+        drag.connect_drag_update(move |g, dx, dy| {
+            let (Some(e), Some(start)) = (weak.upgrade(), f.get()) else { return };
+            let Some((x, y)) = g.start_point() else { return };
+            let to = e.view.window_to_buffer_coords(gtk::TextWindowType::Widget, (x + dx) as i32, (y + dy) as i32);
+            multicursor::box_select(&e.view, start, to);
+        });
+        editor.view.add_controller(drag);
 
         crate::intel::install(&editor, &vadj);
         crate::editor_git::install(&editor);

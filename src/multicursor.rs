@@ -287,6 +287,28 @@ pub fn toggle_at(view: &FernView, it: &gtk::TextIter) {
     }
 }
 
+/// Shift+Alt+drag: a selection on each line between buffer points `from`
+/// and `to`, spanning their columns. The line under the pointer holds the
+/// primary cursor.
+pub fn box_select(view: &FernView, from: (i32, i32), to: (i32, i32)) {
+    clear(view);
+    let b = buffer(view);
+    let (first, _) = view.line_at_y(from.1.min(to.1));
+    let (last, _) = view.line_at_y(from.1.max(to.1));
+    let (pointer_line, _) = view.line_at_y(to.1);
+    for line in first.line()..=last.line() {
+        let Some(start) = b.iter_at_line(line) else { continue };
+        let (y, _) = view.line_yrange(&start);
+        let (Some(a), Some(z)) = (view.iter_at_location(from.0, y), view.iter_at_location(to.0, y)) else { continue };
+        if line == pointer_line.line() {
+            b.select_range(&z, &a);
+        } else {
+            add(view, &z, &a);
+        }
+    }
+    view.queue_draw();
+}
+
 /// Shift+Alt+Up/Down: a new cursor on the line above the topmost cursor
 /// (or below the bottom one), same column.
 pub fn add_vertical(view: &FernView, up: bool) {
