@@ -665,7 +665,8 @@ impl Workbench {
         panel_header.add_css_class("fern-panel-header");
         let mut panel_buttons = Vec::new();
         let mut group: Option<gtk::ToggleButton> = None;
-        for (name, label) in [("terminal", "Terminal"), ("problems", "Problems"), ("references", "References"), ("run", "Run"), ("logs", "Logs"), ("debug-console", "Debug Console")] {
+        // VS Code's order, with the tabs it lacks at the end.
+        for (name, label) in [("problems", "Problems"), ("logs", "Logs"), ("debug-console", "Debug Console"), ("terminal", "Terminal"), ("run", "Run"), ("references", "References")] {
             let b = gtk::ToggleButton::builder().label(label).build();
             b.add_css_class("flat");
             b.set_group(group.as_ref());
