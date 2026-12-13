@@ -45,10 +45,13 @@ pub fn render(md: &str) -> Rendered {
     let mut lists: Vec<Option<u64>> = Vec::new();
     let mut link_start: Vec<(usize, String)> = Vec::new();
     let mut table_cell = 0;
+    // Between blocks: a short spacer line (the "gap" tag sets its height).
     let block_gap = |out: &mut Rendered| {
         if !out.ends_with_newlines(2) {
-            let need = if out.ends_with_newlines(1) { "\n" } else { "\n\n" };
-            out.push(need, &[]);
+            if !out.ends_with_newlines(1) {
+                out.push("\n", &[]);
+            }
+            out.push("\n", &["gap".into()]);
         }
     };
     let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
@@ -76,6 +79,8 @@ pub fn render(md: &str) -> Rendered {
                 }
                 Tag::CodeBlock(_) => {
                     block_gap(&mut out);
+                    // A short shaded line above and below pads the block.
+                    out.push("\n", &["codeblock".into(), "codepad".into()]);
                     tags.push("codeblock".into());
                 }
                 Tag::List(start) => {
@@ -91,11 +96,11 @@ pub fn render(md: &str) -> Rendered {
                     let depth = lists.len().max(1);
                     let marker = match lists.last_mut() {
                         Some(Some(n)) => {
-                            let m = format!("{n}. ");
+                            let m = format!("{n}.\t");
                             *n += 1;
                             m
                         }
-                        _ => "• ".to_string(),
+                        _ => "•\t".to_string(),
                     };
                     let indent = format!("indent{}", depth.min(6));
                     out.push(&marker, &[indent.clone(), "bullet".into()]);
@@ -127,7 +132,12 @@ pub fn render(md: &str) -> Rendered {
                 _ => {}
             },
             Event::End(end) => match end {
-                TagEnd::Heading(_) | TagEnd::BlockQuote(_) | TagEnd::CodeBlock | TagEnd::Emphasis | TagEnd::Strong
+                TagEnd::CodeBlock => {
+                    tags.pop();
+                    out.push("\n", &["codeblock".into(), "codepad".into()]);
+                    out.push("\n", &["gap".into()]);
+                }
+                TagEnd::Heading(_) | TagEnd::BlockQuote(_) | TagEnd::Emphasis | TagEnd::Strong
                 | TagEnd::Strikethrough | TagEnd::Image | TagEnd::Table | TagEnd::TableHead => {
                     tags.pop();
                     if matches!(end, TagEnd::TableHead) {
@@ -213,41 +223,72 @@ pub struct Preview {
     timer: RefCell<Option<glib::SourceId>>,
 }
 
+/// The view's side margin, in pixels.
+const MARGIN: i32 = 32;
+
 fn make_tags(buf: &gtk::TextBuffer) {
     let t = buf.tag_table();
     let add = |tag: gtk::TextTag| {
         t.add(&tag);
     };
-    for (n, scale) in [(1, 1.9), (2, 1.5), (3, 1.25), (4, 1.1)] {
+    // Headings: more room above than below, so each sits with its section.
+    for (n, scale, above, below) in [(1, 1.9, 4, 10), (2, 1.45, 22, 8), (3, 1.2, 16, 6), (4, 1.05, 12, 4)] {
         add(gtk::TextTag::builder()
             .name(format!("h{n}"))
             .scale(scale)
             .weight(700)
-            .pixels_above_lines(if n == 1 { 14 } else { 10 })
-            .pixels_below_lines(4)
+            .pixels_above_lines(above)
+            .pixels_below_lines(below)
             .build());
     }
+    add(gtk::TextTag::builder().name("gap").scale(0.55).build());
     add(gtk::TextTag::builder().name("strong").weight(700).build());
     add(gtk::TextTag::builder().name("em").style(gtk::pango::Style::Italic).build());
     add(gtk::TextTag::builder().name("strike").strikethrough(true).build());
     add(gtk::TextTag::builder().name("code").family("monospace").background("rgba(127,127,127,0.18)").build());
+    // Tag margins replace the view's (MARGIN), so they add to it.
     add(gtk::TextTag::builder()
         .name("codeblock")
         .family("monospace")
+        .scale(0.9)
         .paragraph_background("rgba(127,127,127,0.12)")
-        .left_margin(16)
-        .right_margin(16)
+        .left_margin(MARGIN + 28)
+        .right_margin(MARGIN)
+        .pixels_inside_wrap(2)
+        .pixels_below_lines(3)
         .build());
-    add(gtk::TextTag::builder().name("quote").left_margin(24).style(gtk::pango::Style::Italic).foreground("rgba(127,127,127,1)").build());
+    // The shaded strips above and below a code block's text.
+    add(gtk::TextTag::builder().name("codepad").scale(1.5).build());
+    add(gtk::TextTag::builder()
+        .name("quote")
+        .left_margin(MARGIN + 20)
+        .right_margin(MARGIN)
+        .paragraph_background("rgba(127,127,127,0.06)")
+        .style(gtk::pango::Style::Italic)
+        .foreground("rgba(127,127,127,1)")
+        .build());
     add(gtk::TextTag::builder().name("link").foreground("#3584e4").underline(gtk::pango::Underline::Single).build());
     add(gtk::TextTag::builder().name("dim").foreground("rgba(127,127,127,1)").build());
     add(gtk::TextTag::builder().name("rule").foreground("rgba(127,127,127,0.6)").build());
-    add(gtk::TextTag::builder().name("bullet").weight(700).build());
-    add(gtk::TextTag::builder().name("table").family("monospace").build());
+    add(gtk::TextTag::builder().name("bullet").weight(700).foreground("rgba(127,127,127,1)").build());
+    add(gtk::TextTag::builder().name("table").family("monospace").scale(0.9).build());
+    // List items hang: the marker, then a tab to the text's column, where
+    // wrapped lines line up.
     for d in 1..=6 {
-        add(gtk::TextTag::builder().name(format!("indent{d}")).left_margin(8 + 20 * d).build());
+        let mut tabs = gtk::pango::TabArray::new(1, true);
+        tabs.set_tab(0, gtk::pango::TabAlign::Left, LIST_TAB);
+        add(gtk::TextTag::builder()
+            .name(format!("indent{d}"))
+            .left_margin(MARGIN + LIST_TAB * (d - 1))
+            .indent(-LIST_TAB)
+            .tabs(&tabs)
+            .pixels_below_lines(5)
+            .build());
     }
 }
+
+/// Width of a list marker's column, in pixels.
+const LIST_TAB: i32 = 24;
 
 impl Preview {
     /// `open` opens a linked file in Fern (relative links).
@@ -256,15 +297,24 @@ impl Preview {
             .editable(false)
             .cursor_visible(false)
             .wrap_mode(gtk::WrapMode::WordChar)
-            .left_margin(28)
-            .right_margin(28)
-            .top_margin(16)
+            .left_margin(MARGIN)
+            .right_margin(MARGIN)
+            .top_margin(28)
             .bottom_margin(64)
-            .pixels_below_lines(2)
+            .pixels_below_lines(4)
+            .pixels_inside_wrap(6)
             .build();
         view.add_css_class("fern-markdown");
         make_tags(&view.buffer());
-        let root = gtk::ScrolledWindow::builder().child(&view).hexpand(true).vexpand(true).build();
+        // A readable column, centred, as a document viewer shows it.
+        let clamp = adw::Clamp::builder().child(&view).maximum_size(860).tightening_threshold(600).build();
+        let root = gtk::ScrolledWindow::builder()
+            .child(&clamp)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .hexpand(true)
+            .vexpand(true)
+            .build();
+        root.add_css_class("fern-markdown-page");
         let p = Rc::new(Preview {
             root,
             source: Rc::downgrade(source),
@@ -369,8 +419,8 @@ mod tests {
         let r = render("# Title\n\nSome **bold** and `code`.\n\n- one\n- two\n\n1. first\n2. second\n");
         let t = text(&r);
         assert!(t.starts_with("Title\n\nSome bold and code."), "{t:?}");
-        assert!(t.contains("• one\n• two"), "{t:?}");
-        assert!(t.contains("1. first\n2. second"), "{t:?}");
+        assert!(t.contains("•\tone\n•\ttwo"), "{t:?}");
+        assert!(t.contains("1.\tfirst\n2.\tsecond"), "{t:?}");
         assert_eq!(tags_of(&r, "Title"), ["h1"]);
         assert!(tags_of(&r, "bold").contains(&"strong".to_string()));
         assert!(tags_of(&r, "code").contains(&"code".to_string()));

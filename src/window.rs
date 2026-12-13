@@ -252,6 +252,7 @@ popover.fern-peek.warning > contents { border-top: 2px solid #e5a50a; }
 .fern-sym-field { color: #75beff; }
 .fern-sym-other { opacity: 0.7; }
 .fern-markdown { font-size: 1.05em; }
+.fern-markdown-page, .fern-markdown-page > viewport { background-color: var(--view-bg-color); }
 .fern-count { background-color: alpha(currentColor, 0.15); border-radius: 99px; font-size: 0.8em; min-width: 18px; padding: 0 4px; }
 .fern-row-button { min-width: 24px; min-height: 24px; padding: 0; }
 .fern-git-letter { font-weight: bold; font-size: 0.85em; min-width: 14px; margin-right: 6px; }
