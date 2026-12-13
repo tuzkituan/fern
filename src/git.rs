@@ -333,6 +333,36 @@ pub fn refs(root: &Path) -> Vec<String> {
         .collect()
 }
 
+/// A commit message naming the changed files by what happened to them,
+/// as "Update a.rs and b.rs, add c.rs".
+pub fn describe(changes: &[Change]) -> String {
+    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+    for c in changes {
+        let verb = match c.status {
+            'A' | 'C' | 'U' => "add",
+            'D' => "delete",
+            'R' => "rename",
+            _ => "update",
+        };
+        let name = Path::new(&c.path).file_name().and_then(|n| n.to_str()).unwrap_or(&c.path);
+        match groups.iter_mut().find(|(v, _)| *v == verb) {
+            Some((_, names)) => names.push(name),
+            None => groups.push((verb, vec![name])),
+        }
+    }
+    let msg = groups
+        .iter()
+        .map(|(verb, names)| match names.as_slice() {
+            [a] => format!("{verb} {a}"),
+            [a, b] => format!("{verb} {a} and {b}"),
+            n => format!("{verb} {} files", n.len()),
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut chars = msg.chars();
+    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
 /// A file a commit changed, as a row under that commit in COMMITS.
 fn commit_file_row(status: char, path: &str) -> gtk::ListBoxRow {
     let p = Path::new(path);
@@ -512,7 +542,7 @@ impl ScmPanel {
             .top_margin(8)
             .bottom_margin(8)
             .left_margin(8)
-            .right_margin(8)
+            .right_margin(36)
             .build();
         message.add_css_class("fern-commit-message");
         let placeholder = gtk::Label::builder()
@@ -528,6 +558,16 @@ impl ScmPanel {
         message.buffer().connect_changed(move |b| p.set_visible(b.char_count() == 0));
         let overlay = gtk::Overlay::builder().child(&message).build();
         overlay.add_overlay(&placeholder);
+        let generate = gtk::Button::builder()
+            .icon_name("document-edit-symbolic")
+            .tooltip_text("Generate Commit Message")
+            .halign(gtk::Align::End)
+            .valign(gtk::Align::Start)
+            .margin_top(4)
+            .margin_end(4)
+            .build();
+        generate.add_css_class("flat");
+        overlay.add_overlay(&generate);
         let frame = gtk::Frame::builder().child(&overlay).height_request(64).build();
 
         let commit = gtk::Button::builder().build();
@@ -736,6 +776,19 @@ impl ScmPanel {
                 }
                 None => p.toggle_commit(i),
             }
+        });
+
+        let w = Rc::downgrade(&panel);
+        generate.connect_clicked(move |_| {
+            let Some(p) = w.upgrade() else { return };
+            let Some(st) = p.status.borrow().clone() else { return };
+            // What Commit would take: the staged files, or all of them when none are.
+            let changes = if st.staged.is_empty() { &st.unstaged } else { &st.staged };
+            if changes.is_empty() {
+                toast(&p.widget, "Nothing to commit");
+                return;
+            }
+            p.message.buffer().set_text(&describe(changes));
         });
 
         let w = Rc::downgrade(&panel);
@@ -1447,6 +1500,14 @@ fn toast(widget: &impl IsA<gtk::Widget>, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn describes_changes() {
+        let c = |path: &str, status| Change { path: path.into(), status };
+        assert_eq!(describe(&[c("src/a.rs", 'M')]), "Update a.rs");
+        assert_eq!(describe(&[c("a.rs", 'M'), c("b.rs", 'M'), c("c.rs", 'U')]), "Update a.rs and b.rs, add c.rs");
+        assert_eq!(describe(&[c("a", 'D'), c("b", 'D'), c("c", 'D')]), "Delete 3 files");
+    }
 
     #[test]
     fn web_links_for_common_remotes() {
