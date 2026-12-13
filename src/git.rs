@@ -1245,7 +1245,7 @@ impl ScmPanel {
             "discard-all" => {
                 let dialog = adw::AlertDialog::new(
                     Some("Discard all changes?"),
-                    Some("Changes to tracked files are lost. Untracked files are kept."),
+                    Some("Unstaged changes to tracked files are lost. Staged changes and untracked files are kept."),
                 );
                 dialog.add_responses(&[("cancel", "Cancel"), ("discard", "Discard All")]);
                 dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
@@ -1253,7 +1253,7 @@ impl ScmPanel {
                 let w = self.weak();
                 dialog.connect_response(None, move |_, resp| {
                     if let (Some(p), "discard") = (w.upgrade(), resp) {
-                        p.spawn(root.clone(), vec!["restore".into(), "--staged".into(), "--worktree".into(), "--".into(), ".".into()], None);
+                        p.spawn(root.clone(), vec!["restore".into(), "--".into(), ".".into()], None);
                     }
                 });
                 dialog.present(Some(&self.widget));
