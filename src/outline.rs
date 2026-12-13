@@ -173,7 +173,7 @@ impl Sections {
             .propagate_natural_height(true)
             .max_content_height(234)
             .build();
-        let open_box = section("OPEN EDITORS", false, open_scroll.upcast_ref());
+        let open_box = section("Open Editors", false, open_scroll.upcast_ref());
 
         let outline_list = gtk::ListBox::new();
         outline_list.add_css_class("navigation-sidebar");
@@ -197,9 +197,9 @@ impl Sections {
         outline_content.append(&scroll);
         let scroll = scroll.clone();
         outline_content.set_vexpand(true);
-        let outline_box = section("OUTLINE", false, outline_content.upcast_ref());
+        let outline_box = section("Outline", false, outline_content.upcast_ref());
 
-        let timeline_box = section("TIMELINE", false, timeline);
+        let timeline_box = section("Timeline", false, timeline);
         let widget = split_sections(&[open_box.clone().upcast(), tree.clone(), outline_box.upcast(), timeline_box.upcast()]);
 
         Rc::new(Sections {

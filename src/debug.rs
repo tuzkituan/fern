@@ -128,7 +128,7 @@ pub struct DebugView {
 
 impl DebugView {
     pub fn new() -> Rc<DebugView> {
-        let title = gtk::Label::builder().label("RUN AND DEBUG").xalign(0.0).hexpand(true).build();
+        let title = gtk::Label::builder().label("Run and Debug").xalign(0.0).hexpand(true).build();
         title.add_css_class("heading");
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         header.add_css_class("fern-sidebar-header");
@@ -213,9 +213,9 @@ impl DebugView {
         widget.append(&status);
         let section = |title, content: &gtk::ScrolledWindow| crate::outline::section(title, true, content.upcast_ref()).upcast::<gtk::Widget>();
         widget.append(&crate::outline::split_sections(&[
-            section("VARIABLES", &vars_scroll),
-            section("CALL STACK", &stack_scroll),
-            section("BREAKPOINTS", &bp_scroll),
+            section("Variables", &vars_scroll),
+            section("Call Stack", &stack_scroll),
+            section("Breakpoints", &bp_scroll),
         ]));
 
         let output = gtk::TextView::builder().editable(false).cursor_visible(false).monospace(true).wrap_mode(gtk::WrapMode::WordChar).build();

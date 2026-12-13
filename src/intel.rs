@@ -382,6 +382,8 @@ pub fn update_crumbs(e: &Rc<Editor>) {
     }
     e.intel.crumbs_key.replace(key);
     let bar = &e.intel.crumbs;
+    // The file's name alone is in the title already.
+    bar.set_visible(parts.len() > 1 || !chain.is_empty());
     while let Some(c) = bar.first_child() {
         bar.remove(&c);
     }

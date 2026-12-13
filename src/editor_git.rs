@@ -239,14 +239,6 @@ pub fn describe_line(b: &BlameLine, me: &str) -> (String, String) {
     (short.clone(), format!("{short} • {}", b.summary))
 }
 
-/// Short blame of the caret line for the status bar.
-pub fn status_text(e: &Editor) -> Option<String> {
-    if !e.git.on.get() {
-        return None;
-    }
-    describe(e, caret_line(e)).map(|d| d.0)
-}
-
 fn show(e: &Editor) {
     e.view.set_line_ends(crate::view::EndSource::Blame, Vec::new());
     if !e.git.on.get() || e.is_dirty() && e.git.lines.borrow().is_empty() {

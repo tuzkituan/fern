@@ -530,7 +530,7 @@ pub struct ScmPanel {
 
 impl ScmPanel {
     pub fn new() -> Rc<ScmPanel> {
-        let title = gtk::Label::builder().label("SOURCE CONTROL").xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build();
+        let title = gtk::Label::builder().label("Source Control").xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build();
         title.add_css_class("heading");
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         header.add_css_class("fern-sidebar-header");
@@ -602,7 +602,7 @@ impl ScmPanel {
                 .vexpand(true)
                 .build(),
         );
-        let commits_section = crate::outline::section("COMMITS", true, commits_box.upcast_ref());
+        let commits_section = crate::outline::section("Commits", true, commits_box.upcast_ref());
         repo.append(&crate::outline::split_sections(&[scrolled.upcast(), commits_section.upcast()]));
 
         let init = gtk::Button::builder().label("Initialize Repository").halign(gtk::Align::Center).build();
@@ -1039,6 +1039,11 @@ impl ScmPanel {
         }
     }
 
+    /// Puts `bar` (branch and sync) right under the view's header.
+    pub fn set_branch_bar(&self, bar: &impl IsA<gtk::Widget>) {
+        self.widget.insert_child_after(bar, self.widget.first_child().as_ref());
+    }
+
     pub fn run_action(&self, name: &str) {
         self.action(name);
     }
@@ -1052,7 +1057,7 @@ impl ScmPanel {
         let mut rows = Vec::new();
         let branch = if st.branch.is_empty() { "HEAD".to_string() } else { st.branch.clone() };
         self.commit.set_tooltip_text(Some(&format!("Commit to “{branch}”")));
-        self.title.set_label("SOURCE CONTROL");
+        self.title.set_label("Source Control");
         for (staged, changes, title) in [(true, &st.staged, "Staged Changes"), (false, &st.unstaged, "Changes")] {
             if changes.is_empty() {
                 continue;

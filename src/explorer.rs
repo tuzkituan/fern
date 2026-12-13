@@ -149,7 +149,7 @@ impl Explorer {
             git: Rc::default(),
             bound: Rc::default(),
         });
-        title.set_label("EXPLORER");
+        title.set_label("Explorer");
 
         for (icon, tip, action) in [
             ("document-new-symbolic", "New File", "new-file"),
@@ -348,7 +348,7 @@ impl Explorer {
             b.set_visible(true);
         }
         self.title.set_label(
-            &root.file_name().map(|n| n.to_string_lossy().to_uppercase()).unwrap_or_default(),
+            &root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
         );
         let exclude = self.exclude.clone();
         let top = dir_store(root, &self.exclude.borrow());
