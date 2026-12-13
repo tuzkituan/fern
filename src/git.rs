@@ -333,6 +333,31 @@ pub fn refs(root: &Path) -> Vec<String> {
         .collect()
 }
 
+/// A file a commit changed, as a row under that commit in COMMITS.
+fn commit_file_row(status: char, path: &str) -> gtk::ListBoxRow {
+    let p = Path::new(path);
+    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let dir = p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+    let hbox = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    hbox.set_margin_start(18);
+    hbox.append(&gtk::Image::from_gicon(&crate::explorer::icon_for(p)));
+    let esc = |t: &str| glib::markup_escape_text(t).to_string();
+    let shown = if status == 'D' { format!("<s>{}</s>", esc(&name)) } else { esc(&name) };
+    let text = gtk::Label::builder()
+        .label(format!("{shown}  <span size=\"smaller\" alpha=\"55%\">{}</span>", esc(&dir)))
+        .use_markup(true)
+        .xalign(0.0)
+        .hexpand(true)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .build();
+    hbox.append(&text);
+    let letter = gtk::Label::new(Some(&status.to_string()));
+    letter.add_css_class("dim-label");
+    hbox.append(&letter);
+    hbox.set_tooltip_text(Some(path));
+    gtk::ListBoxRow::builder().child(&hbox).build()
+}
+
 /// Files a commit changed: (status letter, path).
 pub fn commit_files(root: &Path, hash: &str) -> Vec<(char, String)> {
     run(root, &["show", "--name-status", "--format=", "--no-renames", hash])
@@ -439,8 +464,14 @@ pub struct Callbacks {
     pub busy: Box<dyn Fn(Option<&str>)>,
     /// Git changed files on disk (pull, stash): reload what is open.
     pub worktree: Box<dyn Fn()>,
-    /// A commit in COMMITS was chosen: (root, hash, subject).
-    pub open_commit: Box<dyn Fn(&Path, &str, &str)>,
+    /// A file under a commit in COMMITS was chosen: (root, hash, status, path).
+    pub open_commit_file: Box<dyn Fn(&Path, &str, char, &str)>,
+}
+
+/// A row of COMMITS: a commit, or one of the files it changed shown under it.
+enum CommitRow {
+    Commit { hash: String, open: bool },
+    File { hash: String, status: char, path: String },
 }
 
 pub struct ScmPanel {
@@ -462,7 +493,7 @@ pub struct ScmPanel {
     me: RefCell<std::rc::Weak<ScmPanel>>,
     commits: gtk::ListBox,
     commits_box: gtk::Box,
-    commit_ids: RefCell<Vec<(String, String)>>,
+    commit_rows: RefCell<Vec<CommitRow>>,
     /// Collapsed sections: true for Staged Changes, false for Changes.
     collapsed: RefCell<Vec<bool>>,
 }
@@ -531,7 +562,7 @@ impl ScmPanel {
                 .vexpand(true)
                 .build(),
         );
-        let commits_section = crate::outline::section("COMMITS", false, commits_box.upcast_ref());
+        let commits_section = crate::outline::section("COMMITS", true, commits_box.upcast_ref());
         repo.append(&crate::outline::split_sections(&[scrolled.upcast(), commits_section.upcast()]));
 
         let init = gtk::Button::builder().label("Initialize Repository").halign(gtk::Align::Center).build();
@@ -594,7 +625,7 @@ impl ScmPanel {
             me: RefCell::default(),
             commits: commits.clone(),
             commits_box: commits_box.clone(),
-            commit_ids: RefCell::default(),
+            commit_rows: RefCell::default(),
             collapsed: RefCell::default(),
         });
         panel.me.replace(Rc::downgrade(&panel));
@@ -669,7 +700,10 @@ impl ScmPanel {
         menu_click.connect_pressed(move |g, _, x, y| {
             let Some(p) = w.upgrade() else { return };
             let Some(row) = p.commits.row_at_y(y as i32) else { return };
-            let Some((hash, _)) = p.commit_ids.borrow().get(row.index() as usize).cloned() else { return };
+            let hash = match p.commit_rows.borrow().get(row.index() as usize) {
+                Some(CommitRow::Commit { hash, .. }) => hash.clone(),
+                _ => return,
+            };
             g.set_state(gtk::EventSequenceState::Claimed);
             p.commit_menu(x, y, &hash);
         });
@@ -690,9 +724,18 @@ impl ScmPanel {
         let w = Rc::downgrade(&panel);
         commits.connect_row_activated(move |_, row| {
             let Some(p) = w.upgrade() else { return };
-            let Some((hash, subject)) = p.commit_ids.borrow().get(row.index() as usize).cloned() else { return };
-            let (Some(root), Some(cb)) = (p.root(), &*p.callbacks.borrow()) else { return };
-            (cb.open_commit)(&root, &hash, &subject);
+            let i = row.index() as usize;
+            let file = match p.commit_rows.borrow().get(i) {
+                Some(CommitRow::File { hash, status, path }) => Some((hash.clone(), *status, path.clone())),
+                _ => None,
+            };
+            match file {
+                Some((hash, status, path)) => {
+                    let (Some(root), Some(cb)) = (p.root(), &*p.callbacks.borrow()) else { return };
+                    (cb.open_commit_file)(&root, &hash, status, &path);
+                }
+                None => p.toggle_commit(i),
+            }
         });
 
         let w = Rc::downgrade(&panel);
@@ -879,10 +922,22 @@ impl ScmPanel {
         glib::spawn_future_local(async move {
             let list = gio::spawn_blocking(move || log(&root, 100)).await.unwrap_or_default();
             let Some(p) = w.upgrade() else { return };
+            // Commits open before the reload stay open.
+            let open: Vec<String> = p
+                .commit_rows
+                .borrow()
+                .iter()
+                .filter_map(|r| match r {
+                    CommitRow::Commit { hash, open: true } => Some(hash.clone()),
+                    _ => None,
+                })
+                .collect();
             p.commits.remove_all();
             let mut ids = Vec::new();
             for (hash, author, when, subject) in list {
-                let row = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                let row = gtk::Box::new(gtk::Orientation::Vertical, 2);
+                row.set_margin_top(4);
+                row.set_margin_bottom(4);
                 let s = gtk::Label::builder().label(&subject).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).build();
                 row.append(&s);
                 let m = gtk::Label::builder()
@@ -895,10 +950,40 @@ impl ScmPanel {
                 row.append(&m);
                 row.set_tooltip_text(Some(&subject));
                 p.commits.append(&row);
-                ids.push((hash, subject));
+                ids.push(CommitRow::Commit { hash, open: false });
             }
-            p.commit_ids.replace(ids);
+            p.commit_rows.replace(ids);
+            for hash in open {
+                let i = p.commit_rows.borrow().iter().position(|r| matches!(r, CommitRow::Commit { hash: h, .. } if *h == hash));
+                if let Some(i) = i {
+                    p.toggle_commit(i);
+                }
+            }
         });
+    }
+
+    /// Shows or hides the files changed by the commit at row `i`, under it.
+    fn toggle_commit(&self, i: usize) {
+        let Some(root) = self.root() else { return };
+        let mut rows = self.commit_rows.borrow_mut();
+        let Some(CommitRow::Commit { hash, open }) = rows.get_mut(i) else { return };
+        let hash = hash.clone();
+        if *open {
+            *open = false;
+            while let Some(CommitRow::File { .. }) = rows.get(i + 1) {
+                rows.remove(i + 1);
+                if let Some(r) = self.commits.row_at_index(i as i32 + 1) {
+                    self.commits.remove(&r);
+                }
+            }
+            return;
+        }
+        *open = true;
+        for (n, (status, path)) in commit_files(&root, &hash).into_iter().enumerate() {
+            let at = i + 1 + n;
+            self.commits.insert(&commit_file_row(status, &path), at as i32);
+            rows.insert(at, CommitRow::File { hash: hash.clone(), status, path });
+        }
     }
 
     pub fn run_action(&self, name: &str) {

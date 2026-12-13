@@ -1549,9 +1549,9 @@ impl Workbench {
                     wb.reload_unmodified();
                 }
             }),
-            open_commit: Box::new(move |root, hash, subject| {
+            open_commit_file: Box::new(move |root, hash, status, rel| {
                 if let Some(wb) = w6.upgrade() {
-                    wb.open_commit(root, hash, subject);
+                    wb.open_commit_diff(root, hash, status, rel, rel, None);
                 }
             }),
             busy: Box::new(move |label| {
