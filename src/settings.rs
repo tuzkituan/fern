@@ -109,7 +109,7 @@ impl Default for Settings {
             preview_tabs: true,
             auto_save: "off".into(),
             auto_save_delay_ms: 1000,
-            format_on_save: false,
+            format_on_save: true,
             trim_trailing_whitespace: false,
             insert_final_newline: false,
             exclude: vec![".git".into(), ".svn".into(), ".hg".into(), ".DS_Store".into()],
