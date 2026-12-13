@@ -2905,11 +2905,19 @@ impl Workbench {
     fn palette(self: &Rc<Self>, prefix: &str) {
         let w = Rc::downgrade(self);
         let w2 = Rc::downgrade(self);
+        let w3 = Rc::downgrade(self);
         let root = self.workspace.borrow().clone();
+        let root2 = root.clone();
         let callbacks = palette::Callbacks {
             open_file: Box::new(move |rel| {
                 if let (Some(wb), Some(root)) = (w.upgrade(), &root) {
                     wb.open_file(&root.join(rel));
+                }
+            }),
+            reveal_folder: Box::new(move |rel| {
+                if let (Some(wb), Some(root)) = (w3.upgrade(), &root2) {
+                    wb.show_sidebar_page("explorer");
+                    wb.explorer.reveal(&root.join(rel));
                 }
             }),
             goto_line: Box::new(move |line, col| {
@@ -5308,10 +5316,11 @@ fn list_files(root: &Path, exclude: &[String]) -> Vec<String> {
         .filter_entry(move |e| !exclude.iter().any(|x| e.file_name() == x.as_str()))
         .build();
     for entry in walker.flatten() {
-        if entry.file_type().is_some_and(|t| t.is_file()) {
-            if let Ok(rel) = entry.path().strip_prefix(root) {
-                out.push(rel.to_string_lossy().into_owned());
-            }
+        let Some(t) = entry.file_type() else { continue };
+        // Folders end in `/` so quick open can tell them apart.
+        let slash = if t.is_dir() { "/" } else if t.is_file() { "" } else { continue };
+        if let Ok(rel) = entry.path().strip_prefix(root) && !rel.as_os_str().is_empty() {
+            out.push(format!("{}{slash}", rel.to_string_lossy()));
             if out.len() >= 100_000 {
                 break;
             }

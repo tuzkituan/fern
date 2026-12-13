@@ -17,6 +17,7 @@ pub struct Command {
 
 enum Item {
     File(String),
+    Folder(String),
     Command(&'static str),
     /// An extension's command, by title.
     Extension(String),
@@ -25,6 +26,7 @@ enum Item {
 
 pub struct Callbacks {
     pub open_file: Box<dyn Fn(&str)>,
+    pub reveal_folder: Box<dyn Fn(&str)>,
     pub goto_line: Box<dyn Fn(i32, i32)>,
 }
 
@@ -168,11 +170,20 @@ pub fn show(
                         .collect()
                 };
                 for f in picked {
-                    let p = Path::new(f);
+                    let folder = f.strip_suffix('/');
+                    let p = Path::new(folder.unwrap_or(f));
                     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     let dir = p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
-                    list.append(&row(&name, &dir, Some(&crate::explorer::icon_for(p))));
-                    new_items.push(Item::File(f.clone()));
+                    match folder {
+                        Some(folder) => {
+                            list.append(&row(&name, &dir, Some(&crate::explorer::folder_icon(p, false))));
+                            new_items.push(Item::Folder(folder.to_string()));
+                        }
+                        None => {
+                            list.append(&row(&name, &dir, Some(&crate::explorer::icon_for(p))));
+                            new_items.push(Item::File(f.clone()));
+                        }
+                    }
                 }
             }
             items.replace(new_items);
@@ -196,6 +207,7 @@ pub fn show(
             dialog.close();
             match item {
                 Item::File(f) => (callbacks.open_file)(&f),
+                Item::Folder(f) => (callbacks.reveal_folder)(&f),
                 Item::Command(action) => {
                     // Run after the dialog is gone so focus is back on the window.
                     let window = window.clone();

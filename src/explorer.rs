@@ -386,6 +386,29 @@ impl Explorer {
         }
     }
 
+    /// Expands the folders down to `path`, then selects and scrolls to it.
+    pub fn reveal(&self, path: &Path) {
+        let (Some(root), Some(tree)) = (self.root(), self.tree.borrow().clone()) else { return };
+        let Ok(rel) = path.strip_prefix(&root) else { return };
+        let mut target = root;
+        let mut pos = None;
+        for part in rel.components() {
+            target.push(part);
+            // Children follow their parent, so search on from it.
+            let from = pos.map_or(0, |p| p + 1);
+            let Some(i) = (from..tree.n_items()).find(|&i| row_path(tree.item(i)).as_deref() == Some(target.as_path())) else { return };
+            pos = Some(i);
+            if target != path
+                && let Some(row) = tree.item(i).and_downcast::<gtk::TreeListRow>()
+            {
+                row.set_expanded(true);
+            }
+        }
+        if let Some(i) = pos {
+            self.list.scroll_to(i, gtk::ListScrollFlags::SELECT | gtk::ListScrollFlags::FOCUS, None);
+        }
+    }
+
     fn selected_dir(&self) -> Option<PathBuf> {
         let sel = self.list.model()?.downcast::<gtk::SingleSelection>().ok()?;
         let path = row_path(sel.selected_item())?;
