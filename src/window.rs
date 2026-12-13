@@ -322,6 +322,9 @@ fn git_editor_menu() -> gio::Menu {
     let history = sub(&[&[("View File History", "file-history"), ("View Line History", "git-line-history")]]);
     let menu = gio::Menu::new();
     let s = gio::Menu::new();
+    s.append(Some("Format Document"), Some("win.format"));
+    menu.append_section(None, &s);
+    let s = gio::Menu::new();
     s.append_submenu(Some("Open Changes"), &changes);
     s.append_submenu(Some("Open on Remote (Web)"), &remote);
     menu.append_section(None, &s);
