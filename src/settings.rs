@@ -93,7 +93,7 @@ impl Default for Settings {
             tab_width: 4,
             insert_spaces: true,
             word_wrap: false,
-            minimap: true,
+            minimap: false,
             line_numbers: true,
             highlight_current_line: true,
             bracket_matching: true,
@@ -194,7 +194,7 @@ mod tests {
     fn missing_keys_use_defaults() {
         let s: Settings = toml::from_str("tab_width = 2").unwrap();
         assert_eq!(s.tab_width, 2);
-        assert!(s.minimap);
+        assert!(!s.minimap);
     }
 }
 
