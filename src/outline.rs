@@ -174,6 +174,7 @@ impl Sections {
             .max_content_height(234)
             .build();
         let open_box = section("Open Editors", false, open_scroll.upcast_ref());
+        open_box.add_css_class("fern-top-section");
 
         let outline_list = gtk::ListBox::new();
         outline_list.add_css_class("navigation-sidebar");

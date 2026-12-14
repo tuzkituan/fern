@@ -1,6 +1,6 @@
 # Fern
 
-A code editor for GNOME with VS Code's keys and features in a GNOME layout: split header bars (the sidebar's switches between Files, Search, Source Control, Debug and Extensions), editor tabs with a floating status pill, and a bottom panel. Built with Rust, GTK 4, libadwaita, GtkSourceView 5 and VTE.
+A code editor for GNOME with VS Code's keys and features in a minimal layout: one title bar (with the Git branch), a column of switches along the left edge for the sidebar's views (Files, Search, Source Control, Debug, Extensions), editor tabs, a bottom panel, and a status bar with the problems, caret position and language. Built with Rust, GTK 4, libadwaita, GtkSourceView 5 and VTE.
 
 ## Features
 

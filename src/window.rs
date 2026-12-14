@@ -1,6 +1,6 @@
-//! The workbench: split header bars (the sidebar's switches its views),
-//! sidebar, editor tabs with a status pill, bottom panel, plus every
-//! window action.
+//! The workbench: one title bar, a column of switches for the sidebar's
+//! views, the sidebar, editor tabs, the bottom panel and a status bar,
+//! plus every window action.
 
 use crate::multicursor;
 use crate::editor::Editor;
@@ -193,9 +193,13 @@ pub const COMMANDS: &[Command] = &[
 ];
 
 const CSS: &str = "
-.fern-switcher button { min-width: 32px; min-height: 32px; padding: 0 4px; border-radius: 8px; }
+.fern-statusbar { background-color: var(--fern-bg); box-shadow: inset 0 1px var(--fern-line); min-height: 28px; padding: 1px 8px; font-size: 0.85em; }
+.fern-statusbar button { min-height: 24px; min-width: 28px; padding: 0 6px; border-radius: 8px; font-weight: normal; }
+.fern-statusbar label { margin: 0 6px; }
+.fern-activitybar { background-color: var(--fern-bg); box-shadow: inset -1px 0 var(--fern-line); padding: 6px 5px; }
+.fern-activitybar button { min-width: 38px; min-height: 38px; padding: 0; border-radius: 8px; }
 .fern-row-actions { padding-left: 16px; background-image: linear-gradient(to right, transparent, alpha(currentColor, 0.07) 16px), linear-gradient(to right, alpha(var(--fern-bg), 0), var(--fern-bg) 16px); }
-.fern-switcher button.active { background-color: alpha(var(--accent-bg-color), 0.18); color: var(--accent-color); }
+.fern-activitybar button.active { background-color: alpha(var(--accent-bg-color), 0.18); color: var(--accent-color); }
 /* Sidebar text a step below the code's, as in VS Code. */
 .fern-sidebar { background-color: var(--fern-bg); color: alpha(var(--window-fg-color), 0.8); }
 .fern-sidebar list, .fern-sidebar listview { background: transparent; }
@@ -209,8 +213,6 @@ const CSS: &str = "
 .fern-panel-header { padding: 2px 6px; }
 .fern-panel vte-terminal { padding: 4px 12px; }
 .fern-run-bar { padding: 2px 6px 2px 12px; }
-.fern-editor-pill { background-color: alpha(var(--fern-bg), 0.92); border: 1px solid var(--fern-line); border-radius: 99px; padding: 2px 8px; font-size: 0.8em; box-shadow: 0 1px 4px rgba(0,0,0,0.2); }
-.fern-editor-pill button { padding: 0 6px; min-height: 20px; border-radius: 99px; font-weight: normal; }
 .fern-panel-switcher button { min-height: 24px; padding: 0 10px; font-weight: normal; }
 .fern-findbar { padding: 6px; background-color: var(--fern-bg); border-bottom: 1px solid var(--fern-line); }
 .fern-minimap { border-left: 1px solid var(--fern-line); }
@@ -230,7 +232,7 @@ const CSS: &str = "
 .fern-runbar { margin-right: 6px; }
 .fern-runbar button { min-width: 28px; padding: 4px 6px; }
 .fern-run-stop { color: var(--error-color); }
-.fern-badge { background-color: var(--accent-bg-color); color: var(--accent-fg-color); border-radius: 99px; font-size: 0.7em; font-weight: bold; min-width: 14px; padding: 0 3px; margin: 4px 6px; }
+.fern-badge { background-color: var(--accent-bg-color); color: var(--accent-fg-color); border-radius: 99px; font-size: 0.65em; font-weight: bold; min-width: 12px; padding: 0 3px; margin: 1px 1px; }
 .fern-crumbs { min-height: 22px; padding: 0 8px; border-bottom: 1px solid var(--fern-line); }
 .fern-crumb { min-height: 20px; padding: 0 4px; font-size: 0.85em; font-weight: normal; border-radius: 4px; }
 .fern-crumb-sep { opacity: 0.5; font-size: 0.85em; }
@@ -244,6 +246,8 @@ popover.fern-peek.warning > contents { border-top: 2px solid #e5a50a; }
 .fern-section { border-top: 1px solid var(--fern-line); }
 /* The divider above draws this line already. */
 .fern-split-after > .fern-section:first-child { border-top: none; }
+/* The title bar's line is right above it. */
+.fern-section.fern-top-section { border-top: none; }
 .fern-section-header { border-radius: 0; padding: 2px 6px; min-height: 22px; }
 .fern-section-header label { font-size: 0.9em; font-weight: bold; }
 .fern-mini { min-height: 18px; min-width: 18px; padding: 0; }
@@ -530,25 +534,17 @@ impl Workbench {
         sidebar_stack.add_named(&extensions_view.widget, Some("extensions"));
         let debug_view = crate::debug::DebugView::new();
         sidebar_stack.add_named(&debug_view.widget, Some("debug"));
-        // The sidebar has its own header bar, its views' switcher as title:
-        // GNOME's split header, in place of VS Code's activity bar.
-        let switcher = gtk::Box::new(gtk::Orientation::Horizontal, 2);
-        switcher.add_css_class("fern-switcher");
-        let sidebar_header = adw::HeaderBar::builder().title_widget(&switcher).show_end_title_buttons(false).build();
-        sidebar_header.add_css_class("fern-headerbar");
-        // In a toolbar view like the editor side's, so both headers get
-        // the same style and line up.
-        let sidebar_view = adw::ToolbarView::new();
-        sidebar_view.add_top_bar(&sidebar_header);
-        sidebar_view.set_content(Some(&sidebar_stack));
-        sidebar_view.set_vexpand(true);
+        // The views' switches: a column along the window's left edge.
+        let switcher = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        switcher.add_css_class("fern-activitybar");
+        sidebar_stack.set_vexpand(true);
         let sidebar = gtk::Box::new(gtk::Orientation::Vertical, 0);
         sidebar.add_css_class("fern-sidebar");
         sidebar.set_width_request(200);
-        sidebar.append(&sidebar_view);
+        sidebar.append(&sidebar_stack);
 
         let mut activity = Vec::new();
-        let scm_badge = gtk::Label::builder().halign(gtk::Align::End).valign(gtk::Align::End).can_target(false).visible(false).build();
+        let scm_badge = gtk::Label::builder().halign(gtk::Align::End).valign(gtk::Align::Start).can_target(false).visible(false).build();
         scm_badge.add_css_class("fern-badge");
         for (name, icon, tip) in [
             ("explorer", "folder-symbolic", "Explorer (Ctrl+Shift+E)"),
@@ -729,12 +725,9 @@ impl Workbench {
             .shrink_start_child(false)
             .wide_handle(false)
             .build();
-        let toolbar = adw::ToolbarView::new();
-        toolbar.add_top_bar(&header);
-        toolbar.set_content(Some(&v_paned));
         let h_paned = gtk::Paned::builder()
             .start_child(&sidebar)
-            .end_child(&toolbar)
+            .end_child(&v_paned)
             .resize_start_child(false)
             .shrink_start_child(false)
             .shrink_end_child(false)
@@ -743,16 +736,21 @@ impl Workbench {
             .build();
         h_paned.add_css_class("fern-body");
 
-        // ---- status: header items and the editor pill ----
+        // ---- one title bar on top, the status bar below ----
         let status = Self::status_bar();
         scm.set_branch_bar(&status.git);
-        header.pack_end(&status.activity);
-        editor_area.add_overlay(&status.widget);
-        // The editor side's header gets the window buttons the hidden sidebar's would have.
-        sidebar.bind_property("visible", &header, "show-start-title-buttons").invert_boolean().sync_create().build();
+        header.pack_start(&status.branch);
+        status.widget.prepend(&status.activity);
+        let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        body.append(&switcher);
+        body.append(&h_paned);
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&header);
+        toolbar.add_bottom_bar(&status.widget);
+        toolbar.set_content(Some(&body));
 
         let toasts = adw::ToastOverlay::new();
-        toasts.set_child(Some(&h_paned));
+        toasts.set_child(Some(&toolbar));
 
         let window = adw::ApplicationWindow::builder()
             .application(app)
@@ -985,9 +983,9 @@ impl Workbench {
         let git = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         git.set_margin_start(8);
         git.set_margin_end(8);
+        // The branch goes in the title bar.
         let branch = gtk::Button::builder().action_name("win.checkout").tooltip_text("Checkout Branch").visible(false).build();
         branch.add_css_class("flat");
-        git.append(&branch);
         let sync = gtk::Box::builder().spacing(6).visible(false).margin_start(6).margin_end(6).build();
         sync.append(&adw::Spinner::new());
         let sync_label = gtk::Label::new(None);
@@ -1002,22 +1000,18 @@ impl Workbench {
         });
         git.append(&sync_button);
 
-        // Header end: language server progress, task messages, problems.
+        // After the views' switches: problems, language server progress, task messages.
         let activity = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         let lsp = label();
         lsp.add_css_class("dim-label");
-        lsp.add_css_class("caption");
         // Long progress text must never widen the window.
         lsp.set_ellipsize(gtk::pango::EllipsizeMode::End);
         lsp.set_max_width_chars(32);
         lsp.set_width_chars(1);
-        activity.append(&lsp);
         let message = label();
         message.add_css_class("fern-message");
-        message.add_css_class("caption");
         message.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        message.set_max_width_chars(28);
-        activity.append(&message);
+        message.set_max_width_chars(40);
         // Shown only when there is something to fix.
         let problems = gtk::Button::builder()
             .child(&adw::ButtonContent::builder().icon_name("dialog-warning-symbolic").build())
@@ -1026,17 +1020,13 @@ impl Workbench {
             .build();
         problems.add_css_class("flat");
         activity.append(&problems);
+        activity.append(&lsp);
+        activity.append(&message);
 
-        // The editor pill.
-        let widget = gtk::Box::builder()
-            .spacing(0)
-            .halign(gtk::Align::End)
-            .valign(gtk::Align::End)
-            .margin_end(18)
-            .margin_bottom(10)
-            .visible(false)
-            .build();
-        widget.add_css_class("fern-editor-pill");
+        // The status bar; the views' switches and `activity` go in front.
+        let widget = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        widget.add_css_class("fern-statusbar");
+        widget.append(&gtk::Box::builder().hexpand(true).build());
         let position = gtk::Button::builder().action_name("win.goto-line").tooltip_text("Go to Line").build();
         position.add_css_class("flat");
         widget.append(&position);
@@ -1049,6 +1039,9 @@ impl Workbench {
         widget.append(&eol);
         let language = label();
         widget.append(&language);
+        let panel = gtk::Button::builder().icon_name("utilities-terminal-symbolic").tooltip_text("Toggle Panel (Ctrl+J)").action_name("win.toggle-panel").margin_start(4).build();
+        panel.add_css_class("flat");
+        widget.append(&panel);
         StatusBar { widget, git, activity, sync_button, sync, sync_label, branch, problems, lsp, position, indent, eol, language, utf8, message }
     }
 
@@ -2376,6 +2369,10 @@ impl Workbench {
             self.show_panel(panel);
         }
         self.toolbar.set_reveal_top_bars(!on);
+        self.toolbar.set_reveal_bottom_bars(!on);
+        if let Some(bar) = self.activity.first().and_then(|(_, b)| b.parent()) {
+            bar.set_visible(!on);
+        }
         for (_, b) in self.groups.borrow().iter() {
             if let Some(bar) = b.first_child() {
                 bar.set_visible(!on);
@@ -5242,7 +5239,6 @@ impl Workbench {
     fn update_status_rest(&self, editor: Option<Rc<Editor>>) {
 
         let visible = editor.is_some();
-        self.status.widget.set_visible(visible);
         for w in [
             self.status.position.upcast_ref::<gtk::Widget>(),
             self.status.indent.upcast_ref(),
