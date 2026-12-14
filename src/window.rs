@@ -1717,10 +1717,13 @@ impl Workbench {
 
     fn apply_settings(&self) {
         let s = self.settings.borrow().clone();
-        adw::StyleManager::default().set_color_scheme(match s.theme.as_str() {
-            "light" => adw::ColorScheme::ForceLight,
-            "dark" => adw::ColorScheme::ForceDark,
-            _ => adw::ColorScheme::Default,
+        // The color theme's kind sets the interface's, as in VS Code.
+        adw::StyleManager::default().set_color_scheme(if s.auto_detect_color_scheme {
+            adw::ColorScheme::Default
+        } else if crate::settings::theme_dark(&s.color_theme) {
+            adw::ColorScheme::ForceDark
+        } else {
+            adw::ColorScheme::ForceLight
         });
         crate::settings::apply_app_font(&s.app_font);
         for e in self.editors.borrow().iter() {
@@ -1809,7 +1812,10 @@ impl Workbench {
         // surface; separators are a faint line in the theme's text color.
         let scheme = sourceview5::StyleSchemeManager::default().scheme(&self.scheme_id());
         let text = scheme.as_ref().and_then(|s| s.style("text"));
-        let bg = text.as_ref().and_then(|t| t.background()).map(|c| c.to_string());
+        // Only when the scheme suits the interface's mode: a light scheme's
+        // background under dark mode's light text would hide the text.
+        let suits = crate::settings::scheme_is_dark(&self.scheme_id()).is_none_or(|d| d == adw::StyleManager::default().is_dark());
+        let bg = text.as_ref().and_then(|t| t.background()).map(|c| c.to_string()).filter(|_| suits);
         let vars = match bg {
             Some(bg) => format!("window.fern {{ --fern-bg: {bg}; --fern-line: alpha(currentColor, 0.09); }}"),
             None => "window.fern { --fern-bg: var(--view-bg-color); --fern-line: alpha(currentColor, 0.09); }".to_string(),
@@ -1826,7 +1832,7 @@ impl Workbench {
 
     fn scheme_id(&self) -> String {
         let s = self.settings.borrow();
-        if adw::StyleManager::default().is_dark() { s.editor_scheme_dark.clone() } else { s.editor_scheme_light.clone() }
+        s.active_theme(adw::StyleManager::default().is_dark())
     }
 
     fn apply_theme(&self) {
@@ -1841,7 +1847,8 @@ impl Workbench {
             .scheme(&self.scheme_id())
             .and_then(|s| s.style("text"))
             .and_then(|t| t.background())
-            .and_then(|c| gtk::gdk::RGBA::parse(c.as_str()).ok());
+            .and_then(|c| gtk::gdk::RGBA::parse(c.as_str()).ok())
+            .filter(|_| crate::settings::scheme_is_dark(&scheme).is_none_or(|d| d == dark));
         self.terminals.set_dark(dark, bg);
         for d in self.diffs.borrow().iter() {
             d.set_scheme(&scheme);
@@ -4189,25 +4196,29 @@ impl Workbench {
         });
     }
 
+    /// VS Code's Color Theme picker: light themes, then dark ones.
     fn pick_color_theme(self: &Rc<Self>) {
         let mgr = sourceview5::StyleSchemeManager::default();
-        let ids: Vec<String> = mgr.scheme_ids().iter().map(|s| s.to_string()).collect();
-        let dark = adw::StyleManager::default().is_dark();
+        let mut ids: Vec<String> = mgr.scheme_ids().iter().map(|s| s.to_string()).collect();
+        ids.sort_by_key(|id| crate::settings::theme_dark(id));
         let current = self.scheme_id();
         let items = ids
             .iter()
             .map(|id| {
                 let name = mgr.scheme(id).map(|s| s.name().to_string()).unwrap_or(id.clone());
-                (name, if *id == current { "current".to_string() } else { String::new() })
+                let kind = crate::settings::theme_kind(id);
+                (name, if *id == current { format!("{kind} · current") } else { kind.to_string() })
             })
             .collect();
         let w = Rc::downgrade(self);
-        let title = if dark { "Select the editor theme for dark mode" } else { "Select the editor theme for light mode" };
-        palette::pick(&self.window, title, items, move |i| {
+        palette::pick(&self.window, "Select Color Theme", items, move |i| {
             let Some(wb) = w.upgrade() else { return };
             let id = ids[i].clone();
             wb.change_setting(Box::new(move |s| {
-                if dark {
+                // With auto detect, the pick becomes the preferred theme of its kind.
+                if !s.auto_detect_color_scheme {
+                    s.color_theme = id;
+                } else if crate::settings::theme_dark(&id) {
                     s.editor_scheme_dark = id;
                 } else {
                     s.editor_scheme_light = id;

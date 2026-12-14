@@ -24,7 +24,6 @@ struct Searchable {
     groups: RefCell<Vec<adw::PreferencesGroup>>,
 }
 
-const THEMES: [(&str, &str); 3] = [("system", "Follow System"), ("light", "Light"), ("dark", "Dark")];
 const WHITESPACE: [(&str, &str); 3] = [("none", "None"), ("trailing", "Trailing"), ("all", "All")];
 const AUTO_SAVE: [(&str, &str); 3] = [("off", "Off"), ("after_delay", "After Delay"), ("focus_change", "On Focus Change")];
 
@@ -114,11 +113,25 @@ impl SettingsPage {
             });
             add(g, row.upcast_ref(), title, subtitle);
         };
-        let scheme = |g: &adw::PreferencesGroup, title: &str, subtitle: &str, value: &str, set: fn(&mut Settings, String)| {
-            let ids: Vec<String> = sourceview5::StyleSchemeManager::default().scheme_ids().iter().map(|s| s.to_string()).collect();
+        // Each list offers only the schemes made for its mode (and those that don't say).
+        // `dark` limits the list to that kind; None lists every theme.
+        let scheme = |g: &adw::PreferencesGroup, title: &str, subtitle: &str, dark: Option<bool>, value: &str, set: fn(&mut Settings, String)| {
+            let ids: Vec<String> = sourceview5::StyleSchemeManager::default()
+                .scheme_ids()
+                .iter()
+                .map(|s| s.to_string())
+                .filter(|id| id == value || dark.is_none_or(|dark| crate::settings::scheme_is_dark(id).is_none_or(|d| d == dark)))
+                .collect();
             let names: Vec<String> = ids
                 .iter()
-                .map(|id| sourceview5::StyleSchemeManager::default().scheme(id).map(|s| s.name().to_string()).unwrap_or(id.clone()))
+                .map(|id| {
+                    let name = sourceview5::StyleSchemeManager::default().scheme(id).map(|s| s.name().to_string()).unwrap_or(id.clone());
+                    // The full list says each theme's kind, as VS Code's does.
+                    match (dark, crate::settings::theme_kind(id)) {
+                        (None, kind) => format!("{name} ({kind})"),
+                        _ => name,
+                    }
+                })
                 .collect();
             let refs: Vec<&str> = names.iter().map(String::as_str).collect();
             let row = adw::ComboRow::builder().title(title).subtitle(subtitle).model(&gtk::StringList::new(&refs)).build();
@@ -183,10 +196,11 @@ impl SettingsPage {
         };
 
         let g = group("Appearance", None);
-        combo(&g, "Theme", "Light or dark interface", &THEMES, &s.theme, |s, v| s.theme = v);
+        scheme(&g, "Color Theme", "Colors of the editor and the interface; a dark theme makes the interface dark", None, &s.color_theme, |s, v| s.color_theme = v);
+        switch(&g, "Auto Detect Color Scheme", "Follow the system's light or dark mode with the preferred themes below", s.auto_detect_color_scheme, |s, v| s.auto_detect_color_scheme = v);
         app_font(&g, &s.app_font);
-        scheme(&g, "Light Editor Theme", "Syntax colors in light mode", &s.editor_scheme_light, |s, v| s.editor_scheme_light = v);
-        scheme(&g, "Dark Editor Theme", "Syntax colors in dark mode", &s.editor_scheme_dark, |s, v| s.editor_scheme_dark = v);
+        scheme(&g, "Preferred Light Theme", "Used with Auto Detect when the system is light", Some(false), &s.editor_scheme_light, |s, v| s.editor_scheme_light = v);
+        scheme(&g, "Preferred Dark Theme", "Used with Auto Detect when the system is dark", Some(true), &s.editor_scheme_dark, |s, v| s.editor_scheme_dark = v);
 
         let g = group("Editor", None);
         font(&g, "Font", "Family and size of editor text", &s.font, |s, v| s.font = v);

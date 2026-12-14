@@ -5,10 +5,14 @@ use std::path::PathBuf;
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Settings {
-    // Appearance
-    /// "system", "light" or "dark".
-    pub theme: String,
+    // Appearance, as VS Code has it: one color theme for the editor and
+    // the interface, whose light or dark kind sets the interface's.
+    pub color_theme: String,
+    /// Follow the system's light or dark mode with the preferred themes.
+    pub auto_detect_color_scheme: bool,
+    /// Preferred light theme, for auto detect.
     pub editor_scheme_light: String,
+    /// Preferred dark theme, for auto detect.
     pub editor_scheme_dark: String,
     /// Interface font; empty follows the system.
     pub app_font: String,
@@ -85,7 +89,8 @@ const OLD_LSP_DEFAULTS: [(&str, &[&str]); 7] = [
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            theme: "system".into(),
+            color_theme: "fern-dark".into(),
+            auto_detect_color_scheme: false,
             editor_scheme_light: "Adwaita".into(),
             editor_scheme_dark: "fern-dark".into(),
             app_font: "Noto Sans 10".into(),
@@ -152,6 +157,17 @@ impl Settings {
                 if s.editor_scheme_dark == "Adwaita-dark" {
                     s.editor_scheme_dark = "fern-dark".into();
                 }
+                // The old "theme" (system, light or dark) picks the color theme.
+                if let Ok(raw) = toml::from_str::<toml::Table>(&text)
+                    && !raw.contains_key("color_theme")
+                    && let Some(old) = raw.get("theme").and_then(|t| t.as_str())
+                {
+                    match old {
+                        "light" => s.color_theme = s.editor_scheme_light.clone(),
+                        "dark" => s.color_theme = s.editor_scheme_dark.clone(),
+                        _ => s.auto_detect_color_scheme = true,
+                    }
+                }
                 // The old default font follows the new one.
                 for f in [&mut s.font, &mut s.terminal_font] {
                     if f == "Monospace 11" {
@@ -196,6 +212,46 @@ mod tests {
         assert_eq!(s.tab_width, 2);
         assert!(!s.minimap);
     }
+}
+
+/// Whether an editor color scheme is dark: from its text background's
+/// lightness, else its "variant" metadata. None when it says neither.
+pub fn scheme_is_dark(id: &str) -> Option<bool> {
+    let scheme = sourceview5::StyleSchemeManager::default().scheme(id)?;
+    let bg = scheme.style("text").and_then(|t| t.background()).and_then(|c| gtk::gdk::RGBA::parse(c.as_str()).ok());
+    if let Some(c) = bg {
+        return Some(0.2126 * c.red() + 0.7152 * c.green() + 0.0722 * c.blue() < 0.5);
+    }
+    match scheme.metadata("variant")?.as_str() {
+        "dark" => Some(true),
+        "light" => Some(false),
+        _ => None,
+    }
+}
+
+impl Settings {
+    /// The color theme on show: the chosen one, or with auto detect the
+    /// preferred one for the system's mode.
+    pub fn active_theme(&self, system_dark: bool) -> String {
+        if !self.auto_detect_color_scheme {
+            self.color_theme.clone()
+        } else if system_dark {
+            self.editor_scheme_dark.clone()
+        } else {
+            self.editor_scheme_light.clone()
+        }
+    }
+}
+
+/// Whether a theme makes the interface dark; a theme that doesn't say
+/// is taken as dark when its id says so.
+pub fn theme_dark(id: &str) -> bool {
+    scheme_is_dark(id).unwrap_or_else(|| id.to_lowercase().contains("dark"))
+}
+
+/// "Light" or "Dark", for theme lists.
+pub fn theme_kind(id: &str) -> &'static str {
+    if theme_dark(id) { "Dark" } else { "Light" }
 }
 
 /// Default font for code and the terminal.
