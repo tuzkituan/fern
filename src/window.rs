@@ -368,6 +368,9 @@ pub struct Workbench {
     previews: RefCell<Vec<Rc<crate::markdown::Preview>>>,
     /// Tabs showing images and PDFs.
     viewers: RefCell<Vec<Rc<crate::viewer::Viewer>>>,
+    /// The tab being dragged, and the group and side it would land on.
+    tab_drag: RefCell<Option<gtk::gdk::Drag>>,
+    tab_hover: RefCell<Option<(adw::TabView, DropSide)>>,
     /// The diff tab Source Control opened last, until it is kept: the next
     /// one replaces it, as VS Code's preview diffs do.
     diff_preview: RefCell<Option<glib::WeakRef<gtk::Box>>>,
@@ -785,6 +788,8 @@ impl Workbench {
             timeline,
             previews: RefCell::default(),
             viewers: RefCell::default(),
+            tab_drag: RefCell::default(),
+            tab_hover: RefCell::default(),
             diff_preview: RefCell::default(),
             task_problems: RefCell::default(),
             last_task: RefCell::default(),
@@ -1872,6 +1877,7 @@ impl Workbench {
 
     /// Connects an editor group's tab signals.
     fn wire_group(self: &Rc<Self>, tabs: &adw::TabView, group_box: &gtk::Box) {
+        self.wire_tab_drop(tabs, group_box);
         let w = Rc::downgrade(self);
         tabs.connect_selected_page_notify(move |t| {
             if let Some(wb) = w.upgrade() {
@@ -2314,6 +2320,95 @@ impl Workbench {
     /// A new, active group to the right of the active one.
     fn add_group_right(self: &Rc<Self>) -> adw::TabView {
         self.add_group_beside(true)
+    }
+
+    /// Dragging a tab over a group's content splits or moves it there.
+    /// The drop itself never reaches Fern (libadwaita's tab bar ends the
+    /// drag), so the pointer's last group and side are kept while it moves
+    /// and the tab is placed once the drag is over.
+    fn wire_tab_drop(self: &Rc<Self>, tabs: &adw::TabView, group_box: &gtk::Box) {
+        let Some(content) = group_box.last_child().and_downcast::<gtk::Overlay>() else { return };
+        let Some(hint) = content.last_child() else { return };
+        let motion = gtk::DropControllerMotion::new();
+        let w = Rc::downgrade(self);
+        let (h, c, view) = (hint.clone(), content.clone(), tabs.clone());
+        motion.connect_motion(move |m, x, _| {
+            let Some(wb) = w.upgrade() else { return };
+            // Only tabs being dragged, not files from the file manager.
+            let Some(drag) = m.drop().and_then(|d| d.drag()) else { return };
+            if !drag.formats().contains_type(adw::TabPage::static_type()) {
+                return;
+            }
+            let side = drop_side(x, c.width() as f64);
+            show_drop_hint(&h, Some(side), c.width());
+            wb.tab_hover.replace(Some((view.clone(), side)));
+            wb.watch_tab_drag(&drag);
+        });
+        let w = Rc::downgrade(self);
+        let (h, view) = (hint.clone(), tabs.clone());
+        motion.connect_leave(move |_| {
+            show_drop_hint(&h, None, 0);
+            if let Some(wb) = w.upgrade() {
+                let mut hover = wb.tab_hover.borrow_mut();
+                if hover.as_ref().is_some_and(|(v, _)| *v == view) {
+                    *hover = None;
+                }
+            }
+        });
+        content.add_controller(motion);
+    }
+
+    /// Places the dragged tab where the pointer last was, when `drag` ends.
+    fn watch_tab_drag(self: &Rc<Self>, drag: &gtk::gdk::Drag) {
+        if self.tab_drag.borrow().as_ref() == Some(drag) {
+            return;
+        }
+        self.tab_drag.replace(Some(drag.clone()));
+        let done = {
+            let w = Rc::downgrade(self);
+            move |drag: &gtk::gdk::Drag| {
+                let Some(wb) = w.upgrade() else { return };
+                if wb.tab_drag.borrow().as_ref() != Some(drag) {
+                    return;
+                }
+                wb.tab_drag.take();
+                let Some((view, side)) = wb.tab_hover.take() else { return };
+                let Ok(page) = drag.content().value(adw::TabPage::static_type()).and_then(|v| v.get::<adw::TabPage>().map_err(|_| glib::Error::new(gio::IOErrorEnum::Failed, ""))) else { return };
+                // After the tab bar has put the tab back.
+                let w = Rc::downgrade(&wb);
+                glib::idle_add_local_once(move || {
+                    if let Some(wb) = w.upgrade() {
+                        wb.drop_tab(&page, &view, side);
+                    }
+                });
+            }
+        };
+        let d = done.clone();
+        drag.connect_cancel(move |drag, _| d(drag));
+        drag.connect_dnd_finished(move |drag| done(drag));
+    }
+
+    fn drop_tab(self: &Rc<Self>, page: &adw::TabPage, onto: &adw::TabView, side: DropSide) {
+        let source = self.groups.borrow().iter().map(|(v, _)| v.clone()).find(|v| (0..v.n_pages()).any(|i| v.nth_page(i) == *page));
+        let Some(source) = source else { return };
+        let full = self.groups.borrow().len() >= 3;
+        let dest = match side {
+            // A split needs room; with three groups it joins this one.
+            DropSide::Left | DropSide::Right if !full => {
+                // Splitting a group's only tab off itself changes nothing.
+                if source == *onto && onto.n_pages() == 1 {
+                    return;
+                }
+                self.set_active_group(onto);
+                self.add_group_beside(side == DropSide::Right)
+            }
+            _ => onto.clone(),
+        };
+        if source != dest {
+            source.transfer_page(page, &dest, dest.n_pages());
+        }
+        self.set_active_group(&dest);
+        dest.set_selected_page(page);
     }
 
     /// A new, active group beside the active one.
@@ -5473,9 +5568,45 @@ fn make_group() -> (adw::TabView, gtk::Box) {
     tabs.set_vexpand(true);
     let tab_bar = adw::TabBar::builder().view(&tabs).autohide(true).expand_tabs(false).build();
     tab_bar.add_css_class("fern-tabbar");
+    // Shows where a dragged tab will go: a side (split) or the whole group.
+    let hint = gtk::Box::builder().can_target(false).visible(false).build();
+    hint.add_css_class("fern-drop-zone");
+    let content = gtk::Overlay::builder().child(&tabs).vexpand(true).build();
+    content.add_overlay(&hint);
     let group_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
     group_box.add_css_class("fern-group");
     group_box.append(&tab_bar);
-    group_box.append(&tabs);
+    group_box.append(&content);
     (tabs, group_box)
+}
+
+/// Where a tab dropped at `x` of a group `width` wide goes, as VS Code
+/// does: the outer quarters split to that side, the middle joins the group.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum DropSide {
+    Left,
+    Middle,
+    Right,
+}
+
+/// Tints the side (or the whole group) a dragged tab would go to; None hides it.
+fn show_drop_hint(hint: &gtk::Widget, side: Option<DropSide>, width: i32) {
+    hint.set_visible(side.is_some());
+    let (align, w) = match side {
+        Some(DropSide::Left) => (gtk::Align::Start, width / 2),
+        Some(DropSide::Right) => (gtk::Align::End, width / 2),
+        _ => (gtk::Align::Fill, -1),
+    };
+    hint.set_halign(align);
+    hint.set_width_request(w);
+}
+
+fn drop_side(x: f64, width: f64) -> DropSide {
+    if x < width / 4.0 {
+        DropSide::Left
+    } else if x > width * 3.0 / 4.0 {
+        DropSide::Right
+    } else {
+        DropSide::Middle
+    }
 }
