@@ -3592,8 +3592,10 @@ impl Workbench {
             if st.ahead > 0 {
                 counts += &format!(" {}↑", st.ahead);
             }
-            self.status.sync_button.set_label(&format!("⟳{counts}"));
-            self.status.sync_button.set_visible(st.upstream.is_some());
+            // Only when there is something to pull or push, so it isn't
+            // taken for a second Refresh.
+            self.status.sync_button.set_label(&format!("Sync Changes{counts}"));
+            self.status.sync_button.set_visible(st.upstream.is_some() && !counts.is_empty());
         }
         let mut marks = std::collections::HashMap::new();
         for c in st.unstaged.iter().chain(st.staged.iter()) {
