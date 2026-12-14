@@ -62,6 +62,23 @@ fn row_with_keys(title: &str, subtitle: &str, icon: Option<&gtk::gio::Icon>, key
     gtk::ListBoxRow::builder().child(&hbox).build()
 }
 
+/// Closes the dialog when a click lands outside its content. A floating
+/// dialog spans the window, its content in the middle, so the click is
+/// checked against the content's bounds.
+fn close_on_click_outside(dialog: &adw::Dialog, _window: &adw::ApplicationWindow) {
+    let click = gtk::GestureClick::new();
+    click.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let d = dialog.clone();
+    click.connect_pressed(move |g, _, x, y| {
+        let inside = d.child().and_then(|c| c.compute_bounds(&d)).is_none_or(|b| b.contains_point(&gtk::graphene::Point::new(x as f32, y as f32)));
+        if !inside {
+            g.set_state(gtk::EventSequenceState::Claimed);
+            d.close();
+        }
+    });
+    dialog.add_controller(click);
+}
+
 fn accel_label(action: &str) -> String {
     crate::keymap::keys_for(action).map(|k| crate::keymap::label(&k)).unwrap_or_default()
 }
@@ -256,6 +273,7 @@ pub fn show(
     });
     entry.add_controller(keys);
 
+    close_on_click_outside(&dialog, window);
     dialog.present(Some(window));
     // The dialog focuses the entry with everything selected; put the caret at
     // the end instead so a prefix like ":" survives typing.
@@ -358,6 +376,7 @@ pub fn pick(
         glib::Propagation::Stop
     });
     entry.add_controller(keys);
+    close_on_click_outside(&dialog, window);
     dialog.present(Some(window));
     let e = entry.clone();
     glib::timeout_add_local_once(std::time::Duration::from_millis(60), move || {
@@ -470,6 +489,7 @@ pub fn pick_dynamic(
         glib::Propagation::Stop
     });
     entry.add_controller(keys);
+    close_on_click_outside(&dialog, window);
     dialog.present(Some(window));
     let e = entry.clone();
     glib::timeout_add_local_once(std::time::Duration::from_millis(60), move || {
