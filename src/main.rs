@@ -38,6 +38,7 @@ mod smart_select;
 mod terminal;
 mod timeline;
 mod view;
+mod viewer;
 mod window;
 
 use adw::prelude::*;

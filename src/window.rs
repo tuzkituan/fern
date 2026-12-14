@@ -214,6 +214,12 @@ const CSS: &str = "
 .fern-panel vte-terminal { padding: 4px 12px; }
 .fern-run-bar { padding: 2px 6px 2px 12px; }
 .fern-panel-switcher button { min-height: 24px; padding: 0 10px; font-weight: normal; }
+.fern-viewer-bar { padding: 2px 8px 2px 14px; border-bottom: 1px solid var(--fern-line); }
+.fern-viewer { background-color: var(--fern-bg); }
+.fern-viewer-page { background-color: alpha(currentColor, 0.06); }
+.fern-table-head, .fern-table-cell { padding: 3px 10px; border-right: 1px solid var(--fern-line); border-bottom: 1px solid var(--fern-line); }
+.fern-table-head { font-weight: bold; background-color: alpha(currentColor, 0.06); }
+.fern-table-cell { font-family: monospace; }
 .fern-findbar { padding: 6px; background-color: var(--fern-bg); border-bottom: 1px solid var(--fern-line); }
 .fern-minimap { border-left: 1px solid var(--fern-line); }
 .fern-conflict-actions button { min-height: 0; padding: 0 6px; font-size: 0.85em; }
@@ -360,6 +366,8 @@ pub struct Workbench {
     sections: Rc<crate::outline::Sections>,
     timeline: Rc<crate::timeline::Timeline>,
     previews: RefCell<Vec<Rc<crate::markdown::Preview>>>,
+    /// Tabs showing images and PDFs.
+    viewers: RefCell<Vec<Rc<crate::viewer::Viewer>>>,
     /// The diff tab Source Control opened last, until it is kept: the next
     /// one replaces it, as VS Code's preview diffs do.
     diff_preview: RefCell<Option<glib::WeakRef<gtk::Box>>>,
@@ -776,6 +784,7 @@ impl Workbench {
             sections,
             timeline,
             previews: RefCell::default(),
+            viewers: RefCell::default(),
             diff_preview: RefCell::default(),
             task_problems: RefCell::default(),
             last_task: RefCell::default(),
@@ -1978,6 +1987,7 @@ impl Workbench {
     /// Cleans up after a closed tab.
     fn forget_tab(&self, child: &gtk::Widget) {
         self.previews.borrow_mut().retain(|p| p.root.upcast_ref::<gtk::Widget>() != child);
+        self.viewers.borrow_mut().retain(|v| v.root.upcast_ref::<gtk::Widget>() != child);
         self.diffs.borrow_mut().retain(|d| d.root.upcast_ref::<gtk::Widget>() != child);
         let is_settings = self.settings_page.borrow().as_ref().is_some_and(|p| p.root.upcast_ref::<gtk::Widget>() == child);
         if is_settings {
@@ -2637,6 +2647,17 @@ impl Workbench {
                 self.record_jump(&cur);
                 self.quiet_nav();
             }
+        // Images and PDFs open in a viewer, not as text.
+        if let Some(kind) = crate::viewer::kind(&path) {
+            self.open_viewer(&path, kind);
+            return None;
+        }
+        self.open_text(&path)
+    }
+
+    /// Opens a file as text, even one a viewer would show (an SVG's source).
+    fn open_text(self: &Rc<Self>, path: &Path) -> Option<Rc<Editor>> {
+        let path = path.to_path_buf();
         let existing = self.editors.borrow().iter().find(|e| e.path.borrow().as_deref() == Some(&path)).cloned();
         if let Some(e) = existing {
             self.select_widget(&e.root);
@@ -2657,6 +2678,32 @@ impl Workbench {
         self.attach_lsp(&editor);
         self.load_git_base(&editor);
         Some(editor)
+    }
+
+    fn open_viewer(self: &Rc<Self>, path: &Path, kind: crate::viewer::Kind) {
+        let existing = self.viewers.borrow().iter().find(|v| v.path == path).cloned();
+        if let Some(v) = existing {
+            self.select_widget(&v.root);
+            return;
+        }
+        let w = Rc::downgrade(self);
+        let viewer = crate::viewer::Viewer::new(path, kind, move |p| {
+            if let Some(wb) = w.upgrade() {
+                wb.open_text(&p);
+            }
+        });
+        let page = self.tabs().append(&viewer.root);
+        page.set_title(&path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        page.set_tooltip(&glib::markup_escape_text(&path.to_string_lossy()));
+        let icon = match kind {
+            crate::viewer::Kind::Pdf => "x-office-document-symbolic",
+            crate::viewer::Kind::Media => "video-x-generic-symbolic",
+            crate::viewer::Kind::Table => "x-office-spreadsheet-symbolic",
+            _ => "image-x-generic-symbolic",
+        };
+        page.set_icon(Some(&gio::ThemedIcon::new(icon)));
+        self.viewers.borrow_mut().push(viewer.clone());
+        self.tabs().set_selected_page(&page);
     }
 
     /// Notes `editor`'s caret as a place Go Back returns to.
