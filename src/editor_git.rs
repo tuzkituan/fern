@@ -157,6 +157,29 @@ pub fn install(e: &Rc<Editor>) {
             schedule(&e);
         }
     });
+    // Hovering the inline blame shows the commit, as GitLens does.
+    e.view.set_has_tooltip(true);
+    let w = Rc::downgrade(e);
+    e.view.connect_query_tooltip(move |v, x, y, keyboard, tip| {
+        let Some(e) = w.upgrade() else { return false };
+        if keyboard || !e.git.on.get() {
+            return false;
+        }
+        let (bx, by) = v.window_to_buffer_coords(gtk::TextWindowType::Widget, x, y);
+        let line = caret_line(&e);
+        let Some(mut end) = e.buffer.iter_at_line(line) else { return false };
+        if !end.ends_line() {
+            end.forward_to_line_end();
+        }
+        let loc = v.iter_location(&end);
+        if by < loc.y() || by >= loc.y() + loc.height() || bx <= loc.x() {
+            return false;
+        }
+        let lines = e.git.lines.borrow();
+        let Some(b) = lines.get(line as usize) else { return false };
+        tip.set_markup(Some(&blame_tooltip(b, &e.git.me.borrow())));
+        true
+    });
     let w = Rc::downgrade(e);
     e.change_gutter_activate(Box::new(move |line| {
         if let Some(e) = w.upgrade() {
@@ -237,6 +260,27 @@ pub fn describe_line(b: &BlameLine, me: &str) -> (String, String) {
     let when = git::relative_time(glib::real_time() / 1_000_000 - b.time);
     let short = format!("{who}, {when}");
     (short.clone(), format!("{short} • {}", b.summary))
+}
+
+/// Author, date, commit and message of a blamed line, as Pango markup.
+fn blame_tooltip(b: &BlameLine, me: &str) -> String {
+    if b.uncommitted {
+        return "<b>You</b>\nUncommitted changes".into();
+    }
+    let esc = |t: &str| glib::markup_escape_text(t).to_string();
+    let who = if !b.mail.is_empty() && me == b.mail { format!("{} (you)", b.author) } else { b.author.clone() };
+    let when = glib::DateTime::from_unix_local(b.time).and_then(|d| d.format("%B %-d, %Y at %H:%M")).map(|d| d.to_string()).unwrap_or_default();
+    let ago = git::relative_time(glib::real_time() / 1_000_000 - b.time);
+    let short: String = b.hash.chars().take(7).collect();
+    format!(
+        "<b>{}</b>  {}\n{} ({})\n\n{}\n\n<span font_family=\"monospace\" alpha=\"70%\">{}</span>",
+        esc(&who),
+        esc(&format!("<{}>", b.mail)),
+        esc(&when),
+        esc(&ago),
+        esc(&b.summary),
+        esc(&short)
+    )
 }
 
 fn show(e: &Editor) {
