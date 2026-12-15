@@ -139,8 +139,32 @@ fn write_private(path: &std::path::Path, text: &str) {
     }
 }
 
+/// The Vulkan loader opens every installed driver to list the GPUs, and
+/// lavapipe (software) and RADV (AMD) pull in LLVM, about 45 MB, even when
+/// they drive nothing. Skips them for Fern's own window when they cannot be
+/// needed; GTK falls back to GL if no Vulkan driver is left.
+fn skip_unused_vulkan_drivers() -> bool {
+    const VAR: &str = "VK_LOADER_DRIVERS_DISABLE";
+    if std::env::var_os(VAR).is_some() {
+        return false;
+    }
+    let amd = std::fs::read_dir("/sys/class/drm")
+        .map(|d| d.flatten().any(|e| std::fs::read_to_string(e.path().join("device/vendor")).is_ok_and(|v| v.trim() == "0x1002")))
+        .unwrap_or(false);
+    unsafe { std::env::set_var(VAR, if amd { "*lvp*" } else { "*lvp*,*radeon*" }) };
+    true
+}
+
+/// Once the window has its renderer, terminals and tasks get the usual drivers.
+fn restore_vulkan_drivers(skipped: bool) {
+    if skipped {
+        unsafe { std::env::remove_var("VK_LOADER_DRIVERS_DISABLE") };
+    }
+}
+
 fn main() -> glib::ExitCode {
     import_shell_env();
+    let vk = skip_unused_vulkan_drivers();
     let app = adw::Application::builder()
         .application_id(APP_ID)
         .flags(if std::env::var_os("FERN_NON_UNIQUE").is_some() {
@@ -156,11 +180,12 @@ fn main() -> glib::ExitCode {
         install_icons();
         gtk::Window::set_default_icon_name(APP_ID);
     });
-    app.connect_activate(|app| {
+    app.connect_activate(move |app| {
         let wb = workbench(app, true);
         wb.window.present();
+        restore_vulkan_drivers(vk);
     });
-    app.connect_open(|app, files, _| {
+    app.connect_open(move |app, files, _| {
         let wb = workbench(app, false);
         for f in files {
             let Some(path) = f.path() else { continue };
@@ -175,6 +200,7 @@ fn main() -> glib::ExitCode {
             }
         }
         wb.window.present();
+        restore_vulkan_drivers(vk);
     });
     app.connect_shutdown(|_| {
         WORKBENCH.with_borrow_mut(|w| w.take());
