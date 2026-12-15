@@ -5,7 +5,10 @@ use gtk::glib;
 use std::io::Read;
 use std::path::PathBuf;
 
-const LATEST: &str = "https://api.github.com/repos/tuzkituan/fern/releases/latest";
+// The release page, not the API: it redirects to the latest tag and has no
+// rate limit (the API allows 60 calls an hour per address, shared by a whole
+// office).
+const RELEASES: &str = "https://github.com/tuzkituan/fern/releases";
 
 pub struct Release {
     pub version: String,
@@ -38,23 +41,18 @@ fn parse(v: &str) -> Vec<u32> {
 }
 
 fn latest() -> Result<Option<Release>, String> {
-    let body = match ureq::get(LATEST).header("User-Agent", "fern").header("Accept", "application/vnd.github+json").call() {
-        // No release yet.
-        Err(ureq::Error::StatusCode(404)) => return Ok(None),
-        r => r.and_then(|mut r| r.body_mut().read_to_string()).map_err(|e| e.to_string())?,
+    let agent: ureq::Agent = ureq::Agent::config_builder().max_redirects(0).build().into();
+    let r = agent.get(&format!("{RELEASES}/latest")).header("User-Agent", "fern").call().map_err(|e| e.to_string())?;
+    // No release yet: no redirect to a tag.
+    let Some(tag) = r.headers().get("location").and_then(|l| l.to_str().ok()).and_then(|l| l.split_once("/releases/tag/")).map(|(_, t)| t.to_string())
+    else {
+        return Ok(None);
     };
-    let json: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-    let tag = json["tag_name"].as_str().ok_or("The release has no version")?;
-    if parse(tag) <= parse(current()) {
+    if parse(&tag) <= parse(current()) {
         return Ok(None);
     }
-    let asset = format!("fern-{}-linux", std::env::consts::ARCH);
-    let url = json["assets"]
-        .as_array()
-        .and_then(|a| a.iter().find(|a| a["name"] == asset.as_str()))
-        .and_then(|a| a["browser_download_url"].as_str())
-        .ok_or(format!("Fern {} has no build for {}", tag.trim_start_matches('v'), std::env::consts::ARCH))?;
-    Ok(Some(Release { version: tag.trim_start_matches('v').to_string(), url: url.to_string() }))
+    let url = format!("{RELEASES}/download/{tag}/fern-{}-linux", std::env::consts::ARCH);
+    Ok(Some(Release { version: tag.trim_start_matches('v').to_string(), url }))
 }
 
 /// Downloads the release beside the running binary, then swaps it in.
@@ -68,7 +66,10 @@ fn install(r: &Release) -> Result<String, String> {
     ureq::get(&r.url)
         .header("User-Agent", "fern")
         .call()
-        .map_err(|e| e.to_string())?
+        .map_err(|e| match e {
+            ureq::Error::StatusCode(404) => format!("Fern {} has no build for {}", r.version, std::env::consts::ARCH),
+            e => e.to_string(),
+        })?
         .into_body()
         .into_reader()
         .read_to_end(&mut bytes)
