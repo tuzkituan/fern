@@ -3,7 +3,7 @@
 use adw::prelude::*;
 use gtk::{gdk, gio, glib, graphene, subclass::prelude::*};
 use similar::{DiffOp, TextDiff};
-use sourceview5::prelude::BufferExt as _;
+use sourceview5::prelude::{BufferExt as _, SearchSettingsExt as _};
 use sourceview5::subclass::prelude::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -306,6 +306,169 @@ pub struct DiffView {
     buffers: [sourceview5::Buffer; 2],
     /// The right side's view, and for each line of its file, its row.
     right: (sourceview5::View, Vec<usize>),
+    find: Rc<DiffFind>,
+}
+
+/// Ctrl+F in a diff: searches the side that last had focus.
+struct DiffFind {
+    revealer: gtk::Revealer,
+    entry: gtk::SearchEntry,
+    count: gtk::Label,
+    settings: sourceview5::SearchSettings,
+    contexts: [sourceview5::SearchContext; 2],
+    views: [sourceview5::View; 2],
+    side: std::cell::Cell<usize>,
+}
+
+impl DiffFind {
+    fn new(buffers: &[sourceview5::Buffer; 2], views: [sourceview5::View; 2], side: usize) -> Rc<DiffFind> {
+        let settings = sourceview5::SearchSettings::new();
+        settings.set_wrap_around(true);
+        let contexts = buffers.clone().map(|b| {
+            let c = sourceview5::SearchContext::new(&b, Some(&settings));
+            c.set_highlight(false);
+            c
+        });
+        let entry = gtk::SearchEntry::builder().placeholder_text("Find").width_chars(22).build();
+        let count = gtk::Label::new(None);
+        count.add_css_class("dim-label");
+        count.add_css_class("caption");
+        count.set_width_chars(10);
+        let button = |icon: &str, tip: &str| {
+            let b = gtk::Button::builder().icon_name(icon).tooltip_text(tip).build();
+            b.add_css_class("flat");
+            b
+        };
+        let prev = button("go-up-symbolic", "Previous match (Shift+Enter)");
+        let next = button("go-down-symbolic", "Next match (Enter)");
+        let close = button("window-close-symbolic", "Close (Escape)");
+        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        bar.add_css_class("fern-find");
+        for w in [entry.upcast_ref::<gtk::Widget>(), count.upcast_ref(), prev.upcast_ref(), next.upcast_ref(), close.upcast_ref()] {
+            bar.append(w);
+        }
+        let revealer = gtk::Revealer::builder()
+            .child(&bar)
+            .transition_type(gtk::RevealerTransitionType::SlideDown)
+            .halign(gtk::Align::End)
+            .valign(gtk::Align::Start)
+            .margin_end(30)
+            .build();
+        let find = Rc::new(DiffFind { revealer, entry, count, settings, contexts, views, side: std::cell::Cell::new(side) });
+
+        for (i, view) in find.views.iter().enumerate() {
+            let focus = gtk::EventControllerFocus::new();
+            let w = Rc::downgrade(&find);
+            focus.connect_enter(move |_| {
+                if let Some(f) = w.upgrade() {
+                    f.side.set(i);
+                }
+            });
+            view.add_controller(focus);
+        }
+        let w = Rc::downgrade(&find);
+        find.entry.connect_search_changed(move |entry| {
+            let Some(f) = w.upgrade() else { return };
+            let text = entry.text();
+            f.settings.set_search_text((!text.is_empty()).then_some(text.as_str()));
+            let (start, _) = f.selection();
+            f.step_from(&start, true);
+        });
+        let step = |forward: bool| {
+            let w = Rc::downgrade(&find);
+            move || {
+                if let Some(f) = w.upgrade() {
+                    f.step(forward);
+                }
+            }
+        };
+        let n = step(true);
+        find.entry.connect_activate(move |_| n());
+        let n = step(true);
+        next.connect_clicked(move |_| n());
+        let p = step(false);
+        prev.connect_clicked(move |_| p());
+        let p = step(false);
+        let keys = gtk::EventControllerKey::new();
+        keys.connect_key_pressed(move |_, key, _, state| {
+            if key == gdk::Key::Return && state.contains(gdk::ModifierType::SHIFT_MASK) {
+                p();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        find.entry.add_controller(keys);
+        let w = Rc::downgrade(&find);
+        find.entry.connect_stop_search(move |_| {
+            if let Some(f) = w.upgrade() {
+                f.hide();
+            }
+        });
+        let w = Rc::downgrade(&find);
+        close.connect_clicked(move |_| {
+            if let Some(f) = w.upgrade() {
+                f.hide();
+            }
+        });
+        find
+    }
+
+    fn selection(&self) -> (gtk::TextIter, gtk::TextIter) {
+        let b = self.views[self.side.get()].buffer();
+        b.selection_bounds().unwrap_or_else(|| {
+            let i = b.iter_at_mark(&b.get_insert());
+            (i, i)
+        })
+    }
+
+    fn show(&self) {
+        let b = self.views[self.side.get()].buffer();
+        if let Some((s, e)) = b.selection_bounds()
+            && s.line() == e.line() {
+                self.entry.set_text(&b.text(&s, &e, false));
+            }
+        self.revealer.set_reveal_child(true);
+        self.contexts.iter().for_each(|c| c.set_highlight(true));
+        self.entry.grab_focus();
+        self.entry.select_region(0, -1);
+    }
+
+    fn hide(&self) {
+        self.revealer.set_reveal_child(false);
+        self.contexts.iter().for_each(|c| c.set_highlight(false));
+        self.views[self.side.get()].grab_focus();
+    }
+
+    fn step(&self, forward: bool) {
+        if self.settings.search_text().is_none() {
+            self.show();
+            return;
+        }
+        let (s, e) = self.selection();
+        self.step_from(if forward { &e } else { &s }, forward);
+    }
+
+    fn step_from(&self, iter: &gtk::TextIter, forward: bool) {
+        let (i, view) = (self.side.get(), &self.views[self.side.get()]);
+        let context = &self.contexts[i];
+        let found = if forward { context.forward(iter) } else { context.backward(iter) };
+        if let Some((s, e, _)) = found {
+            view.buffer().select_range(&s, &e);
+            view.scroll_to_iter(&mut s.clone(), 0.0, true, 0.0, 0.3);
+        }
+        let total = context.occurrences_count();
+        let (s, e) = self.selection();
+        let text = match total {
+            n if n <= 0 && self.entry.text().is_empty() => String::new(),
+            -1 => String::new(),
+            0 => "No results".into(),
+            n => match context.occurrence_position(&s, &e) {
+                p if p > 0 => format!("{p} of {n}"),
+                _ => format!("{n} found"),
+            },
+        };
+        self.count.set_text(&text);
+    }
 }
 
 impl DiffView {
@@ -434,6 +597,10 @@ impl DiffView {
         let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         body.append(&sides);
         body.append(&overview(&lk, &rk, &ls.vadjustment()));
+        let views = [&ls, &rs].map(|s| s.child().and_downcast::<sourceview5::View>().unwrap());
+        let find = DiffFind::new(&[lb.clone(), rb.clone()], views, if only_old { 0 } else { 1 });
+        let overlay = gtk::Overlay::builder().child(&body).vexpand(true).build();
+        overlay.add_overlay(&find.revealer);
 
         for (shown, scroll, buffer, text, kinds, rev) in [(!only_new, &ls, &lb, old, &lk, revs.0), (!only_old, &rs, &rb, new, &rk, revs.1)] {
             if shown {
@@ -444,7 +611,7 @@ impl DiffView {
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.append(&header);
-        root.append(&body);
+        root.append(&overlay);
         // Jump to the first change once the view has a size, like VS Code.
         if let Some(line) = first_change {
             let view = rs.child().and_downcast::<sourceview5::View>().unwrap();
@@ -459,7 +626,16 @@ impl DiffView {
         
         let right_view = rs.child().and_downcast::<sourceview5::View>().unwrap();
         let rows = rk.iter().enumerate().filter(|(_, k)| **k != Side::Filler).map(|(i, _)| i).collect();
-        Rc::new(DiffView { root, key: (path.to_path_buf(), staged), buffers: [lb, rb], right: (right_view, rows) })
+        Rc::new(DiffView { root, key: (path.to_path_buf(), staged), buffers: [lb, rb], right: (right_view, rows), find })
+    }
+
+    /// Ctrl+F, F3 and Shift+F3.
+    pub fn find(&self, action: &str) {
+        match action {
+            "find-next" => self.find.step(true),
+            "find-prev" => self.find.step(false),
+            _ => self.find.show(),
+        }
     }
 
     /// Puts the caret on line `line` (from 0) of the right side's file and

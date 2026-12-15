@@ -1175,6 +1175,14 @@ impl Workbench {
             "unfold-all", "fold-recursive", "unfold-recursive", "quick-fix", "signature-help", "find-references", "call-hierarchy",
             "peek-definition", "next-change", "prev-change", "expand-selection", "shrink-selection",
         ];
+        if editor.is_none() && matches!(name, "find" | "find-next" | "find-prev") {
+            let child = self.tabs().selected_page().map(|p| p.child());
+            let diff = self.diffs.borrow().iter().find(|d| child.as_ref() == Some(d.root.upcast_ref())).cloned();
+            if let Some(d) = diff {
+                d.find(name);
+                return true;
+            }
+        }
         if editor_cmds.contains(&name) && editor.is_none() {
             return false;
         }
