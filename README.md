@@ -2,6 +2,8 @@
 
 A code editor for GNOME with VS Code's keys and features in a minimal layout: one title bar (with the Git branch), a column of switches along the left edge for the sidebar's views (Files, Search, Source Control, Debug, Extensions), editor tabs, a bottom panel, and a status bar with the problems, caret position and language. Built with Rust, GTK 4, libadwaita, GtkSourceView 5 and VTE.
 
+![Fern with a Rust file open, the Explorer on the left and inline blame on the first line](data/screenshots/fern.png)
+
 ## Features
 
 - **Editing**: tabs, syntax highlighting, minimap, floating find and replace (case, whole word, regex), VS Code line commands (delete, move, copy, insert, select line, select next match, indent, go to bracket), cut or copy the whole line with nothing selected, toggle comment, zoom, session restore.
