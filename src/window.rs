@@ -4599,7 +4599,7 @@ impl Workbench {
             return;
         }
         let w = Rc::downgrade(self);
-        crate::update::check(!manual && mode == "auto", move |o| {
+        crate::update::check(!manual && mode == "auto" && !crate::update::is_packaged(), move |o| {
             if let Some(wb) = w.upgrade() {
                 wb.update_outcome(o, manual);
             }
@@ -4612,6 +4612,9 @@ impl Workbench {
             Outcome::UpToDate if manual => self.toast(&format!("Fern {} is the latest version", crate::update::current())),
             Outcome::Installed(v) => self.toast(&format!("Fern {v} is installed: restart Fern to use it")),
             Outcome::Failed(e) if manual => self.toast(&format!("Could not update Fern: {e}")),
+            Outcome::Available(r) if crate::update::is_packaged() => {
+                self.toast(&format!("Fern {} is available: update it with your package manager", r.version));
+            }
             Outcome::Available(r) => {
                 let Some(overlay) = self.status.widget.ancestor(adw::ToastOverlay::static_type()).and_downcast::<adw::ToastOverlay>() else { return };
                 let toast = adw::Toast::builder().title(format!("Fern {} is available", r.version)).button_label("Update").timeout(0).build();

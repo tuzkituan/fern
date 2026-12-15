@@ -28,6 +28,11 @@ pub fn is_dev_build() -> bool {
     std::env::current_exe().is_ok_and(|p| p.components().any(|c| c.as_os_str() == "target"))
 }
 
+/// Installed by a .deb, .rpm or Arch package: the package manager updates it.
+pub fn is_packaged() -> bool {
+    std::env::current_exe().is_ok_and(|p| p.starts_with("/usr"))
+}
+
 fn parse(v: &str) -> Vec<u32> {
     v.trim_start_matches('v').split('.').map(|n| n.parse().unwrap_or(0)).collect()
 }

@@ -1,0 +1,52 @@
+# Fern's .deb, .rpm and Arch packages, made by release.sh with nfpm
+# (https://nfpm.goreleaser.com); VERSION and ARCH come from the environment.
+name: fern
+version: ${VERSION}
+arch: ${ARCH}
+platform: linux
+section: editors
+maintainer: Tuan Nguyen <tuzkituan@users.noreply.github.com>
+description: |
+  A code editor for GNOME with VS Code's keys and features in a minimal
+  layout: language servers, debugging, source control, terminal and tasks.
+homepage: https://github.com/tuzkituan/fern
+license: MIT
+
+contents:
+  - src: target/release/fern
+    dst: /usr/bin/fern
+    file_info:
+      mode: 0755
+  - src: data/io.github.tuzkituan.Fern.desktop
+    dst: /usr/share/applications/io.github.tuzkituan.Fern.desktop
+    file_info:
+      mode: 0644
+  - src: data/icons/io.github.tuzkituan.Fern.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/io.github.tuzkituan.Fern.svg
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/licenses/fern/LICENSE
+    file_info:
+      mode: 0644
+
+# Package names differ between distributions.
+overrides:
+  deb:
+    depends:
+      - libgtk-4-1
+      - libadwaita-1-0 (>= 1.7)
+      - libgtksourceview-5-0
+      - libvte-2.91-gtk4-0
+  rpm:
+    depends:
+      - gtk4
+      - libadwaita >= 1.7
+      - gtksourceview5
+      - vte291-gtk4
+  archlinux:
+    depends:
+      - gtk4
+      - libadwaita
+      - gtksourceview5
+      - vte4

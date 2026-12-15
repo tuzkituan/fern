@@ -24,9 +24,14 @@ A code editor for GNOME with VS Code's keys and features in a minimal layout: on
 
 ## Install
 
-Download `fern-<version>-<arch>-linux.tar.gz` from [Releases](https://github.com/tuzkituan/fern/releases), unpack it and run `./install.sh` (to `~/.local`, or set `PREFIX`).
+From [Releases](https://github.com/tuzkituan/fern/releases), for Ubuntu 25.04, Debian 13, Fedora 42, Arch or newer (Fern needs libadwaita 1.7):
 
-Fern then updates itself: on start it installs a new release in the background and asks you to restart. Settings, under Updates, can make it only notify or stop looking; *Help: Check for Updates* looks at any time.
+- Debian and Ubuntu: `sudo apt install ./fern_<version>_amd64.deb`
+- Fedora and openSUSE: `sudo dnf install ./fern-<version>-1.x86_64.rpm`
+- Arch: `sudo pacman -U fern-<version>-1-x86_64.pkg.tar.zst`
+- Any other: unpack `fern-<version>-<arch>-linux.tar.gz` and run `./install.sh` (to `~/.local`, or set `PREFIX`).
+
+Installed from a package, Fern tells you when a release is out and the package manager updates it. Otherwise it updates itself: on start it installs a new release in the background and asks you to restart. Settings, under Updates, can make it only notify or stop looking; *Help: Check for Updates* looks at any time.
 
 ## Build
 

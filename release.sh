@@ -4,6 +4,7 @@
 # that Fern's updater installs from.
 set -eu
 cd "$(dirname "$0")"
+command -v nfpm >/dev/null || { echo "Install nfpm (https://nfpm.goreleaser.com) to make the packages"; exit 1; }
 version="${1:?usage: ./release.sh <version>, e.g. 0.2.0}"
 tag="v$version"
 arch=$(uname -m)
@@ -30,6 +31,11 @@ cp data/io.github.tuzkituan.Fern.desktop "$dist/$name/data/"
 cp data/icons/io.github.tuzkituan.Fern.svg "$dist/$name/data/icons/"
 tar -C "$dist" -czf "$dist/$name.tar.gz" "$name"
 cp target/release/fern "$dist/fern-$arch-linux"
+# Packages for Debian and Ubuntu, Fedora and openSUSE, and Arch.
+pkgarch=$(case "$arch" in x86_64) echo amd64;; aarch64) echo arm64;; *) echo "$arch";; esac)
+for packager in deb rpm archlinux; do
+    VERSION="$version" ARCH="$pkgarch" nfpm package -f packaging/nfpm.yaml -p "$packager" -t "$dist/"
+done
 
 if [ -n "$prev" ]; then
     notes=$(git log --no-merges --format='- %s' "$prev..HEAD~1")
@@ -37,4 +43,4 @@ else
     notes="First release."
 fi
 git push -q origin main "$tag"
-gh release create "$tag" "$dist/$name.tar.gz" "$dist/fern-$arch-linux" --title "Fern $version" --notes "$notes"
+gh release create "$tag" "$dist/$name.tar.gz" "$dist/fern-$arch-linux" "$dist"/*.deb "$dist"/*.rpm "$dist"/*.pkg.tar.zst --title "Fern $version" --notes "$notes"
