@@ -1,5 +1,6 @@
 # A Fern extension. Uncomment what you need, save, then press Reload in the
-# Extensions view. Every section is optional. Guide and all fields:
+# Extensions view. Every section is optional. Guide and all fields: run
+# Extensions: Open Guide, press ? in the Extensions view, or see
 # https://github.com/tuzkituan/fern/blob/main/EXTENSIONS.md
 # The built-in extensions are good examples: extensions/*/extension.toml.
 

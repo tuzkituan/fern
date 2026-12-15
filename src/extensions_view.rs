@@ -45,6 +45,7 @@ impl ExtensionsView {
             ("list-add-symbolic", "New Extension", "win.new-extension"),
             ("view-refresh-symbolic", "Reload Extensions", "win.reload-extensions"),
             ("folder-open-symbolic", "Open Extensions Folder", "win.open-extensions-folder"),
+            ("help-browser-symbolic", "Guide to Writing Extensions", "win.extension-guide"),
         ] {
             let b = gtk::Button::builder().icon_name(icon).tooltip_text(tip).action_name(action).build();
             b.add_css_class("flat");
@@ -55,7 +56,7 @@ impl ExtensionsView {
         list.set_selection_mode(gtk::SelectionMode::None);
         let scroll = gtk::ScrolledWindow::builder().child(&list).hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).build();
         let hint = gtk::Label::builder()
-            .label("An extension is a folder with an extension.toml. Press + to make one, or drop one into the extensions folder and reload.")
+            .label("An extension is a folder with an extension.toml. Press + to make one, or drop one into the extensions folder and reload. Press ? for the guide.")
             .wrap(true)
             .xalign(0.0)
             .margin_start(14)

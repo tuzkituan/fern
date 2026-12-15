@@ -1,6 +1,8 @@
 # Writing Fern extensions
 
-An extension is a folder with an `extension.toml` and, optionally, snippet files. There is no code: the manifest says which programs to run and how, and Fern does the rest. Everything language-specific in Fern, Dart and Flutter included, is an extension; the built-in ones in [`extensions/`](extensions) are the best examples.
+An extension is a folder with an `extension.toml` and, optionally, snippet files. There is no code: the manifest says which programs to run and how, and Fern does the rest. Everything language-specific in Fern, Dart and Flutter included, is an extension; the built-in ones in [`extensions/`](https://github.com/tuzkituan/fern/tree/main/extensions) are the best examples.
+
+In Fern, *Extensions: Open Guide* (or the **?** button in the Extensions view) shows this page.
 
 ## Make one
 
@@ -8,6 +10,64 @@ An extension is a folder with an `extension.toml` and, optionally, snippet files
 2. Uncomment and fill in what you need, save, and press **Reload** in the Extensions view.
 
 A folder with the same `name` as a built-in extension replaces it, which is how you change one: copy it from `extensions/` and edit. Every extension has a switch in the Extensions view to turn it off.
+
+## Walkthrough: Lua
+
+Fern has no Lua support built in, so here it is added from scratch: snippets, then a language server, a formatter and a runner. Each step works on its own; stop wherever you have what you need.
+
+**1. Create it.** Open a `.lua` file, press **+** in the Extensions view and name it `lua`. Fern makes `~/.config/fern/extensions/lua/` with an `extension.toml` and `snippets/lua.json`, already set to the `lua` language, and opens the manifest.
+
+**2. Snippets.** Replace `snippets/lua.json` with your own:
+
+```json
+{
+  "Function": {
+    "prefix": "fn",
+    "body": ["local function ${1:name}(${2})", "\t$0", "end"],
+    "description": "A local function"
+  }
+}
+```
+
+Save, press **Reload** in the Extensions view, and type `fn` in a Lua file: the snippet is in the completion list, and Tab steps through its stops.
+
+**3. A language server.** Uncomment the `[[language_server]]` section and point it at [lua-language-server](https://github.com/LuaLS/lua-language-server):
+
+```toml
+[[language_server]]
+name = "lua-language-server"
+languages = ["lua"]
+command = ["lua-language-server"]
+root_markers = [".luarc.json", ".git"]
+install = "brew install lua-language-server"
+```
+
+Reload. The status bar shows the server *starting*, then problems, hover, completion and go to definition work. If it is not installed, a toast offers **Install**, which runs `install` in a terminal.
+
+**4. A formatter.** [StyLua](https://github.com/JohnnyMorganz/StyLua) reads stdin and prints the result, which is what Fern expects:
+
+```toml
+[[formatter]]
+name = "stylua"
+languages = ["lua"]
+command = ["stylua", "--stdin-filepath", "{file}", "-"]
+activation = ["stylua.toml", ".stylua.toml"]
+```
+
+With `activation` set, it only formats projects that have a StyLua config; leave the list empty to format every Lua file. `Shift+Alt+F` formats, and so does saving with *Format on Save* on.
+
+**5. A runner.** Make `F5` run the project:
+
+```toml
+[[runner]]
+name = "Lua"
+activation = ["main.lua"]
+command = ["lua", "main.lua"]
+```
+
+In a project with a `main.lua`, `F5` runs it in the Run panel and `Shift+F5` stops it.
+
+**6. Share it.** The extension is just the folder: copy `~/.config/fern/extensions/lua/` to another machine, or put it in a repo. Errors in the manifest show as a toast on reload (see [When something does not work](#when-something-does-not-work)).
 
 ## The manifest
 

@@ -293,35 +293,7 @@ const LIST_TAB: i32 = 24;
 impl Preview {
     /// `open` opens a linked file in Fern (relative links).
     pub fn new(source: &Rc<Editor>, open: Rc<dyn Fn(PathBuf)>) -> Rc<Preview> {
-        let view = gtk::TextView::builder()
-            .editable(false)
-            .cursor_visible(false)
-            .wrap_mode(gtk::WrapMode::WordChar)
-            .left_margin(MARGIN)
-            .right_margin(MARGIN)
-            .top_margin(28)
-            .bottom_margin(64)
-            .pixels_below_lines(4)
-            .pixels_inside_wrap(6)
-            .build();
-        view.add_css_class("fern-markdown");
-        make_tags(&view.buffer());
-        // A readable column, centred, as a document viewer shows it.
-        let clamp = adw::Clamp::builder().child(&view).maximum_size(860).tightening_threshold(600).build();
-        let root = gtk::ScrolledWindow::builder()
-            .child(&clamp)
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .hexpand(true)
-            .vexpand(true)
-            .build();
-        root.add_css_class("fern-markdown-page");
-        let p = Rc::new(Preview {
-            root,
-            source: Rc::downgrade(source),
-            view,
-            links: RefCell::default(),
-            timer: RefCell::default(),
-        });
+        let p = Self::build(Rc::downgrade(source), open);
         p.refresh();
 
         // Re-render after typing pauses.
@@ -354,6 +326,46 @@ impl Preview {
                 dst.set_value((a.value() / range) * (dst.upper() - dst.page_size()));
             });
         }
+        p
+    }
+
+    /// A read-only page of fixed Markdown, with no source file (the guides).
+    pub fn document(md: &str) -> Rc<Preview> {
+        let p = Self::build(Weak::new(), Rc::new(|_| {}));
+        p.show(md);
+        p
+    }
+
+    fn build(source: Weak<Editor>, open: Rc<dyn Fn(PathBuf)>) -> Rc<Preview> {
+        let view = gtk::TextView::builder()
+            .editable(false)
+            .cursor_visible(false)
+            .wrap_mode(gtk::WrapMode::WordChar)
+            .left_margin(MARGIN)
+            .right_margin(MARGIN)
+            .top_margin(28)
+            .bottom_margin(64)
+            .pixels_below_lines(4)
+            .pixels_inside_wrap(6)
+            .build();
+        view.add_css_class("fern-markdown");
+        make_tags(&view.buffer());
+        // A readable column, centred, as a document viewer shows it.
+        let clamp = adw::Clamp::builder().child(&view).maximum_size(860).tightening_threshold(600).build();
+        let root = gtk::ScrolledWindow::builder()
+            .child(&clamp)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .hexpand(true)
+            .vexpand(true)
+            .build();
+        root.add_css_class("fern-markdown-page");
+        let p = Rc::new(Preview {
+            root,
+            source,
+            view,
+            links: RefCell::default(),
+            timer: RefCell::default(),
+        });
 
         // Links: web links in the browser, relative ones in Fern.
         let click = gtk::GestureClick::new();
@@ -386,7 +398,11 @@ impl Preview {
         let Some(src) = self.source.upgrade() else { return };
         let (s, e) = src.buffer.bounds();
         let md = src.buffer.text(&s, &e, true).to_string();
-        let r = render(&md);
+        self.show(&md);
+    }
+
+    fn show(&self, md: &str) {
+        let r = render(md);
         let adj = self.root.vadjustment();
         let keep = adj.value();
         let buf = self.view.buffer();

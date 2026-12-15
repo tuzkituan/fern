@@ -118,6 +118,7 @@ pub const COMMANDS: &[Command] = &[
     Command { title: "Extensions: Show Extensions", action: "show-extensions" },
     Command { title: "Extensions: New Extension", action: "new-extension" },
     Command { title: "Extensions: Reload Extensions", action: "reload-extensions" },
+    Command { title: "Extensions: Open Guide", action: "extension-guide" },
     Command { title: "Markdown: Open Preview", action: "markdown-preview" },
     Command { title: "Markdown: Open Preview to the Side", action: "markdown-preview-side" },
     Command { title: "View: Toggle Zen Mode", action: "zen-mode" },
@@ -1313,6 +1314,7 @@ impl Workbench {
             "run-select-device" => self.select_device(None),
             "show-logs" => self.show_panel_page("logs"),
             "new-extension" => self.new_extension(),
+            "extension-guide" => self.extension_guide(),
             "open-extensions-folder" => {
                 let dir = crate::extensions::user_dir();
                 let _ = std::fs::create_dir_all(&dir);
@@ -4441,6 +4443,23 @@ impl Workbench {
             wb.open_file(&dir.join("extension.toml"));
             wb.toast("Edit it, save, then Reload Extensions");
         });
+    }
+
+    /// The guide to writing extensions, EXTENSIONS.md, in a tab of its own.
+    fn extension_guide(self: &Rc<Self>) {
+        let open = self.previews.borrow().iter().find(|p| p.root.widget_name() == "extension-guide").map(|p| p.root.clone());
+        if let Some(root) = open {
+            self.select_widget(&root);
+            return;
+        }
+        let guide = crate::markdown::Preview::document(include_str!("../EXTENSIONS.md"));
+        guide.root.set_widget_name("extension-guide");
+        let tabs = self.tabs();
+        let page = tabs.append(&guide.root);
+        page.set_title("Extension Guide");
+        page.set_icon(Some(&gio::ThemedIcon::new("help-browser-symbolic")));
+        tabs.set_selected_page(&page);
+        self.previews.borrow_mut().push(guide);
     }
 
     // ---- debugging ----
