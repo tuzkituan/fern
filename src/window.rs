@@ -2826,7 +2826,69 @@ impl Workbench {
 
     /// Saves through the on-save pipeline: format (if enabled and supported),
     /// trim whitespace, final newline, then write.
+    /// Saves: code actions on save, then formatting, then the file.
     fn write(self: &Rc<Self>, editor: &Rc<Editor>) {
+        let kinds = self.save_action_kinds(editor);
+        if !kinds.is_empty() && editor.lsp_clients().iter().any(|(c, _)| c.has_capability("codeActionProvider")) {
+            let (wb, e) = (self.clone(), editor.clone());
+            glib::spawn_future_local(async move {
+                wb.code_actions_on_save(&e, &kinds).await;
+                wb.format_and_write(&e);
+            });
+            return;
+        }
+        self.format_and_write(editor);
+    }
+
+    fn save_action_kinds(&self, _editor: &Editor) -> Vec<String> {
+        self.settings.borrow().code_actions_on_save.clone()
+    }
+
+    /// Code actions of each kind from every server of the file (ESLint's fix
+    /// all beside TypeScript's organize imports), applied in turn. A server
+    /// gets a second per request, so a slow one never holds up saving.
+    async fn code_actions_on_save(self: &Rc<Self>, e: &Rc<Editor>, kinds: &[String]) {
+        const WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+        for kind in kinds {
+            for (client, uri) in e.lsp_clients() {
+                if !client.has_capability("codeActionProvider") {
+                    continue;
+                }
+                e.flush_changes();
+                let utf8 = client.utf8.get();
+                let (s, end) = e.buffer.bounds();
+                let diagnostics: Vec<Value> = e.diagnostics().into_iter().filter(|d| d.server == client.name).map(|d| d.raw).collect();
+                let params = json!({
+                    "textDocument": {"uri": uri},
+                    "range": {"start": lsp::iter_to_pos(&s, utf8), "end": lsp::iter_to_pos(&end, utf8)},
+                    "context": {"diagnostics": diagnostics, "only": [kind], "triggerKind": 2},
+                });
+                let Ok(Ok(Value::Array(actions))) = glib::future_with_timeout(WAIT, client.request("textDocument/codeAction", params)).await else { continue };
+                for mut a in actions {
+                    // Only actions of the kind asked for: servers may add others.
+                    let k = a["kind"].as_str().unwrap_or("");
+                    if !(k == kind || k.starts_with(&format!("{kind}."))) {
+                        continue;
+                    }
+                    if a.get("edit").is_none() && a.get("command").is_none() && client.capabilities.borrow()["codeActionProvider"]["resolveProvider"] == true {
+                        if let Ok(Ok(r)) = glib::future_with_timeout(WAIT, client.request("codeAction/resolve", a.clone())).await {
+                            a = r;
+                        }
+                    }
+                    if a.get("edit").is_some() {
+                        self.apply_workspace_edit(&a["edit"], utf8);
+                    }
+                    if let Some(name) = a["command"]["command"].as_str() {
+                        let params = json!({"command": name, "arguments": a["command"].get("arguments").cloned().unwrap_or(json!([]))});
+                        // The server answers with workspace/applyEdit before it replies.
+                        let _ = glib::future_with_timeout(WAIT, client.request("workspace/executeCommand", params)).await;
+                    }
+                }
+            }
+        }
+    }
+
+    fn format_and_write(self: &Rc<Self>, editor: &Rc<Editor>) {
         let format = self.settings.borrow().format_on_save
             && (self.project_formatter(editor).is_some()
                 || editor.lsp_link().is_some_and(|(c, _)| c.has_capability("documentFormattingProvider")));

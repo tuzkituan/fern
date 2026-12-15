@@ -253,6 +253,9 @@ impl SettingsPage {
         combo(&g, "Auto Save", "Save edited files automatically", &AUTO_SAVE, &s.auto_save, |s, v| s.auto_save = v);
         spin(&g, "Auto Save Delay", "Milliseconds after the last edit", s.auto_save_delay_ms, (100.0, 10000.0, 100.0), |s, v| s.auto_save_delay_ms = v);
         switch(&g, "Format on Save", "Format with the project's formatter (Prettier, Biome) or the language server when saving", s.format_on_save, |s, v| s.format_on_save = v);
+        entry(&g, "Code Actions on Save", "comma separated kinds, like source.fixAll.eslint, source.organizeImports", &s.code_actions_on_save.join(", "), |s, v| {
+            s.code_actions_on_save = v.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+        });
         switch(&g, "Trim Trailing Whitespace", "Remove trailing spaces when saving", s.trim_trailing_whitespace, |s, v| s.trim_trailing_whitespace = v);
         switch(&g, "Insert Final Newline", "End files with a newline when saving", s.insert_final_newline, |s, v| s.insert_final_newline = v);
         switch(&g, "Restore Session", "Reopen the last folder and files on start", s.restore_session, |s, v| s.restore_session = v);

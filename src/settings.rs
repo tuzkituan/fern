@@ -46,6 +46,9 @@ pub struct Settings {
     pub auto_save: String,
     pub auto_save_delay_ms: u32,
     pub format_on_save: bool,
+    /// Code action kinds run on save, before formatting, as VS Code's
+    /// editor.codeActionsOnSave: "source.fixAll.eslint", "source.organizeImports".
+    pub code_actions_on_save: Vec<String>,
     pub trim_trailing_whitespace: bool,
     pub insert_final_newline: bool,
     /// File and folder names hidden from the explorer, quick open and search.
@@ -119,6 +122,7 @@ impl Default for Settings {
             auto_save: "off".into(),
             auto_save_delay_ms: 1000,
             format_on_save: true,
+            code_actions_on_save: Vec::new(),
             trim_trailing_whitespace: false,
             insert_final_newline: false,
             exclude: vec![".git".into(), ".svn".into(), ".hg".into(), ".DS_Store".into()],
