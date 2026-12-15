@@ -216,7 +216,7 @@ const CSS: &str = "
 .fern-panel-header { padding: 2px 6px; }
 .fern-panel vte-terminal { padding: 4px 12px; }
 .fern-run-bar { padding: 2px 6px 2px 12px; }
-.fern-panel-switcher button { min-height: 24px; padding: 0 10px; font-weight: normal; }
+.fern-panel-switcher { margin: 2px 0; }
 .fern-viewer-bar { padding: 2px 8px 2px 14px; border-bottom: 1px solid var(--fern-line); }
 .fern-viewer { background-color: var(--fern-bg); }
 .fern-viewer-page { background-color: alpha(currentColor, 0.06); }
@@ -400,7 +400,7 @@ pub struct Workbench {
     git_head: RefCell<Option<String>>,
     panel: gtk::Box,
     panel_stack: gtk::Stack,
-    panel_buttons: Vec<(String, gtk::ToggleButton)>,
+    panel_switcher: adw::ToggleGroup,
     references: gtk::Box,
     /// The Run panel: a Flutter app's output and controls.
     run_status: gtk::Label,
@@ -687,20 +687,13 @@ impl Workbench {
         panel_stack.add_named(&debug_view.console, Some("debug-console"));
         let panel_header = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         panel_header.add_css_class("fern-panel-header");
-        let mut panel_buttons = Vec::new();
-        let mut group: Option<gtk::ToggleButton> = None;
-        // A linked switcher, GNOME style, rather than a row of tabs.
-        let panel_switcher = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        panel_switcher.add_css_class("linked");
+        // GNOME's segmented switcher, as in Settings and Files.
+        let panel_switcher = adw::ToggleGroup::new();
         panel_switcher.add_css_class("fern-panel-switcher");
         panel_header.append(&panel_switcher);
         // VS Code's order, with the tabs it lacks at the end.
         for (name, label) in [("problems", "Problems"), ("logs", "Logs"), ("debug-console", "Debug Console"), ("terminal", "Terminal"), ("run", "Run"), ("references", "References")] {
-            let b = gtk::ToggleButton::builder().label(label).build();
-            b.set_group(group.as_ref());
-            group.get_or_insert(b.clone());
-            panel_switcher.append(&b);
-            panel_buttons.push((name.to_string(), b));
+            panel_switcher.add(adw::Toggle::builder().name(name).label(label).build());
         }
         panel_header.append(&gtk::Box::builder().hexpand(true).build());
         let new_term = flat_button("list-add-symbolic", "New Terminal (Ctrl+Shift+`)");
@@ -813,7 +806,7 @@ impl Workbench {
             git_head: RefCell::default(),
             panel,
             panel_stack,
-            panel_buttons,
+            panel_switcher,
             references,
             run_status: run_status.clone(),
             run_holder: run_holder.clone(),
@@ -1509,19 +1502,14 @@ impl Workbench {
                 }
             });
         }
-        for (name, b) in &self.panel_buttons {
-            let w = Rc::downgrade(self);
-            let name = name.clone();
-            b.connect_toggled(move |b| {
-                let Some(wb) = w.upgrade() else { return };
-                if b.is_active() {
-                    wb.panel_stack.set_visible_child_name(&name);
-                    if name == "terminal" {
-                        wb.ensure_terminal();
-                    }
-                }
-            });
-        }
+        let w = Rc::downgrade(self);
+        self.panel_switcher.connect_active_name_notify(move |g| {
+            let (Some(wb), Some(name)) = (w.upgrade(), g.active_name()) else { return };
+            wb.panel_stack.set_visible_child_name(&name);
+            if name == "terminal" {
+                wb.ensure_terminal();
+            }
+        });
 
         let w = Rc::downgrade(self);
         *self.explorer.on_open.borrow_mut() = Some(Box::new(move |path, keep| {
@@ -1715,11 +1703,7 @@ impl Workbench {
 
     fn show_panel_page(&self, name: &str) {
         self.show_panel(true);
-        for (n, b) in &self.panel_buttons {
-            if n == name {
-                b.set_active(true);
-            }
-        }
+        self.panel_switcher.set_active_name(Some(name));
         self.panel_stack.set_visible_child_name(name);
     }
 
