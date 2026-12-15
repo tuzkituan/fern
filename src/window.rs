@@ -220,6 +220,7 @@ const CSS: &str = "
 .fern-panel vte-terminal { padding: 4px 12px; }
 .fern-run-bar { padding: 2px 6px 2px 12px; }
 .fern-panel-switcher { margin: 2px 0; }
+.fern-panel-switcher > toggle:not(.text-button):not(.image-button):not(.image-text-button) { padding-left: 8px; padding-right: 8px; }
 .fern-viewer-bar { padding: 2px 8px 2px 14px; border-bottom: 1px solid var(--fern-line); }
 .fern-viewer { background-color: var(--fern-bg); }
 .fern-viewer-page { background-color: alpha(currentColor, 0.06); }
@@ -423,6 +424,7 @@ pub struct Workbench {
     h_paned: gtk::Paned,
     terminals: Rc<Terminals>,
     problems: gtk::ListBox,
+    problems_badge: gtk::Label,
     problem_rows: RefCell<Vec<(PathBuf, i32, i32)>>,
     problems_timer: RefCell<Option<glib::SourceId>>,
     status: StatusBar,
@@ -704,7 +706,14 @@ impl Workbench {
         panel_switcher.add_css_class("fern-panel-switcher");
         panel_header.append(&panel_switcher);
         // VS Code's order, with the tabs it lacks at the end.
-        for (name, label) in [("problems", "Problems"), ("logs", "Logs"), ("debug-console", "Debug Console"), ("terminal", "Terminal"), ("run", "Run"), ("references", "References")] {
+        // Problems carries its count, as in VS Code.
+        let problems_badge = gtk::Label::builder().valign(gtk::Align::Center).visible(false).build();
+        problems_badge.add_css_class("fern-badge");
+        let problems_tab = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        problems_tab.append(&gtk::Label::new(Some("Problems")));
+        problems_tab.append(&problems_badge);
+        panel_switcher.add(adw::Toggle::builder().name("problems").child(&problems_tab).build());
+        for (name, label) in [("logs", "Logs"), ("debug-console", "Debug Console"), ("terminal", "Terminal"), ("run", "Run"), ("references", "References")] {
             panel_switcher.add(adw::Toggle::builder().name(name).label(label).build());
         }
         panel_header.append(&gtk::Box::builder().hexpand(true).build());
@@ -836,6 +845,7 @@ impl Workbench {
             h_paned,
             terminals,
             problems,
+            problems_badge,
             problem_rows: RefCell::default(),
             problems_timer: RefCell::default(),
             status,
@@ -3563,7 +3573,7 @@ impl Workbench {
         const MAX_ROWS: usize = 1000;
         self.problems.remove_all();
         let mut rows = Vec::new();
-        let (mut errors, mut warnings) = (0, 0);
+        let (mut errors, mut warnings, mut total) = (0, 0, 0);
         let root = self.workspace.borrow().clone();
         let lsp_diags = self.lsp.diagnostics.borrow();
         let task_diags = self.task_problems.borrow();
@@ -3582,6 +3592,7 @@ impl Workbench {
         for (path, diags) in by_file {
             let shown = root.as_ref().and_then(|r| path.strip_prefix(r).ok()).unwrap_or(&path).to_string_lossy().into_owned();
             for d in diags {
+                total += 1;
                 match d.severity {
                     1 => errors += 1,
                     2 => warnings += 1,
@@ -3619,6 +3630,8 @@ impl Workbench {
             stack.set_visible_child_name(if rows.is_empty() { "empty" } else { "list" });
         }
         self.problem_rows.replace(rows);
+        self.problems_badge.set_label(&total.to_string());
+        self.problems_badge.set_visible(total > 0);
         let plural = |n: usize, w: &str| format!("{n} {w}{}", if n == 1 { "" } else { "s" });
         self.status.problems.set_tooltip_text(Some(&format!("{}, {}", plural(errors, "error"), plural(warnings, "warning"))));
         self.status.problems.set_visible(errors + warnings > 0);
