@@ -5568,7 +5568,7 @@ fn to_accel(keys: &str) -> String {
 fn make_group() -> (adw::TabView, gtk::Box) {
     let tabs = adw::TabView::new();
     tabs.set_vexpand(true);
-    let tab_bar = adw::TabBar::builder().view(&tabs).autohide(true).expand_tabs(false).build();
+    let tab_bar = adw::TabBar::builder().view(&tabs).autohide(false).expand_tabs(false).build();
     tab_bar.add_css_class("fern-tabbar");
     // Shows where a dragged tab will go: a side (split) or the whole group.
     let hint = gtk::Box::builder().can_target(false).visible(false).build();
