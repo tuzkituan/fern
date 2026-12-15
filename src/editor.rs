@@ -280,6 +280,16 @@ impl Editor {
                 }
         });
 
+        // Strings and comments are known once highlighted, which happens
+        // in the background: rescan then, so their brackets stay plain.
+        let weak = Rc::downgrade(&editor);
+        editor.buffer.connect_highlight_updated(move |_, _, _| {
+            if let Some(e) = weak.upgrade()
+                && e.brackets_on.get() {
+                    e.brackets.schedule(&e.view);
+                }
+        });
+
         editor.apply_settings(settings);
         editor
     }
