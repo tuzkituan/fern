@@ -1875,6 +1875,10 @@ impl Workbench {
                 if t.selected_page().is_some() {
                     wb.set_active_group(t);
                 }
+                // The Explorer follows the active file, as VS Code's does.
+                if let Some(path) = wb.active_editor().and_then(|e| e.path.borrow().clone()) {
+                    wb.explorer.reveal(&path, false);
+                }
                 wb.refresh_outline();
                 wb.refresh_timeline();
                 if wb.settings.borrow().auto_save == "focus_change" {
@@ -3032,7 +3036,7 @@ impl Workbench {
             reveal_folder: Box::new(move |rel| {
                 if let (Some(wb), Some(root)) = (w3.upgrade(), &root2) {
                     wb.show_sidebar_page("explorer");
-                    wb.explorer.reveal(&root.join(rel));
+                    wb.explorer.reveal(&root.join(rel), true);
                 }
             }),
             goto_line: Box::new(move |line, col| {

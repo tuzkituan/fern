@@ -102,7 +102,9 @@ impl Explorer {
         header.add_css_class("fern-sidebar-header");
         header.append(&title);
 
-        let list = gtk::ListView::builder().single_click_activate(true).vexpand(true).build();
+        let list = // Not single_click_activate: it selects the row under the pointer, so the
+        // selection could not follow the active file. A click opens it instead.
+        gtk::ListView::builder().vexpand(true).build();
         list.add_css_class("navigation-sidebar");
         let scrolled = gtk::ScrolledWindow::builder()
             .child(&list)
@@ -178,17 +180,23 @@ impl Explorer {
         explorer.setup_actions();
         let w = Rc::downgrade(&explorer);
         explorer.list.connect_activate(move |_, pos| {
-            let Some(e) = w.upgrade() else { return };
-            let Some(tree) = e.tree.borrow().clone() else { return };
-            let Some(row) = tree.item(pos).and_downcast::<gtk::TreeListRow>() else { return };
-            let Some(path) = row.item().and_downcast::<gio::File>().and_then(|f| f.path()) else { return };
-            if path.is_dir() {
-                row.set_expanded(!row.is_expanded());
-            } else if let Some(cb) = &*e.on_open.borrow() {
-                cb(path, false);
+            if let Some(e) = w.upgrade() {
+                e.activate(pos);
             }
         });
         explorer
+    }
+
+    /// Opens the file at `pos` as a preview, or folds or unfolds the folder.
+    fn activate(&self, pos: u32) {
+        let Some(tree) = self.tree.borrow().clone() else { return };
+        let Some(row) = tree.item(pos).and_downcast::<gtk::TreeListRow>() else { return };
+        let Some(path) = row.item().and_downcast::<gio::File>().and_then(|f| f.path()) else { return };
+        if path.is_dir() {
+            row.set_expanded(!row.is_expanded());
+        } else if let Some(cb) = &*self.on_open.borrow() {
+            cb(path, false);
+        }
     }
 
     fn setup_factory(self: &Rc<Self>) {
@@ -219,6 +227,18 @@ impl Explorer {
                 }
             });
             expander.add_controller(click);
+
+            let single = gtk::GestureClick::builder().button(1).build();
+            let item_weak = item.downgrade();
+            let w = weak.clone();
+            single.connect_released(move |_, n, _, _| {
+                if n == 1
+                    && let (Some(e), Some(item)) = (w.upgrade(), item_weak.upgrade())
+                {
+                    e.activate(item.position());
+                }
+            });
+            expander.add_controller(single);
 
             // Double-click keeps the file open instead of previewing it.
             let dbl = gtk::GestureClick::new();
@@ -386,8 +406,9 @@ impl Explorer {
         }
     }
 
-    /// Expands the folders down to `path`, then selects and scrolls to it.
-    pub fn reveal(&self, path: &Path) {
+    /// Expands the folders down to `path`, then selects and scrolls to it;
+    /// `focus` also moves the keyboard focus there.
+    pub fn reveal(&self, path: &Path, focus: bool) {
         let (Some(root), Some(tree)) = (self.root(), self.tree.borrow().clone()) else { return };
         let Ok(rel) = path.strip_prefix(&root) else { return };
         let mut target = root;
@@ -405,7 +426,8 @@ impl Explorer {
             }
         }
         if let Some(i) = pos {
-            self.list.scroll_to(i, gtk::ListScrollFlags::SELECT | gtk::ListScrollFlags::FOCUS, None);
+            let flags = if focus { gtk::ListScrollFlags::SELECT | gtk::ListScrollFlags::FOCUS } else { gtk::ListScrollFlags::SELECT };
+            self.list.scroll_to(i, flags, None);
         }
     }
 
