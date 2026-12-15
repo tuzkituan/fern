@@ -3141,6 +3141,7 @@ impl Workbench {
         self.show_sidebar_page("explorer");
         self.update_status();
         self.update_device_button();
+        self.start_folder_servers(&path);
     }
 
     fn choose_file(self: &Rc<Self>) {
@@ -3243,6 +3244,23 @@ impl Workbench {
         let uri = lsp::uri_for(&path);
         if let Some(d) = self.lsp.diagnostics.borrow().get(&uri) {
             editor.show_diagnostics(d.clone());
+        }
+    }
+
+    /// Starts the servers marked `with_folder` whose root marker is in the
+    /// folder, so their problems show before any file is opened.
+    fn start_folder_servers(self: &Rc<Self>, root: &Path) {
+        let exts = self.active_extensions();
+        for spec in exts.iter().flat_map(|e| &e.language_server).filter(|s| s.with_folder) {
+            let Some(lang) = spec.languages.first() else { continue };
+            let Some(marker) = spec.root_markers.iter().map(|m| root.join(m)).find(|p| p.exists()) else { continue };
+            let custom = self.settings.borrow().lsp.get(lang).cloned();
+            let servers = crate::extensions::servers_for(&exts, lang, &marker, root, custom.as_ref(), |p| glib::find_program_in_path(p).is_some());
+            for r in servers.iter().filter(|r| r.spec.with_folder) {
+                if let Some(argv) = &r.argv {
+                    self.lsp.client(argv, root, &r.spec);
+                }
+            }
         }
     }
 

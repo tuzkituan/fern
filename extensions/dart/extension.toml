@@ -7,9 +7,11 @@ name = "dart"
 languages = ["dart"]
 command = ["dart", "language-server", "--protocol=lsp"]
 root_markers = ["pubspec.yaml"]
-# Analyze only the packages that have open files: far less memory in big
-# workspaces. Closing labels ("// Padding") come as a Dart notification.
-initialization_options = { closingLabels = true, onlyAnalyzeProjectsWithOpenFiles = true, suggestFromUnimportedLibraries = true }
+# Started with the folder and analyzing all of it, as VS Code does, so
+# Problems covers files that are not open. Closing labels ("// Padding")
+# come as a Dart notification.
+with_folder = true
+initialization_options = { closingLabels = true, suggestFromUnimportedLibraries = true }
 
 # "// Padding" after the bracket that closes a widget.
 [language_server.line_labels]
@@ -21,7 +23,7 @@ prefix = "// "
 
 [language_server.settings.dart]
 completeFunctionCalls = true
-showTodos = false
+showTodos = true
 
 [[snippets]]
 languages = ["dart"]

@@ -88,6 +88,9 @@ pub struct ServerSpec {
     pub settings: Value,
     /// Labels a server sends for line ends (Dart's closing labels).
     pub line_labels: Option<LineLabels>,
+    /// Starts when a folder with one of its root markers opens, not only
+    /// with a file, so Problems lists the whole project (Dart).
+    pub with_folder: bool,
 }
 
 /// Where in a server notification the line labels are, as JSON paths.
@@ -283,6 +286,7 @@ impl Default for ServerSpec {
             initialization_options: Value::Null,
             settings: Value::Null,
             line_labels: None,
+            with_folder: false,
         }
     }
 }

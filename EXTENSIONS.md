@@ -118,6 +118,7 @@ root_markers = ["settings.gradle.kts", "settings.gradle"]
 activation = []
 install = "sdk install kotlin-language-server"   # offered when it is missing
 primary = true                   # false: runs beside the main server (Tailwind, ESLint)
+with_folder = false              # true: starts when the folder opens, so Problems covers unopened files
 initialization_options = { someFlag = true }
 
 [language_server.settings.kotlin]    # answers to workspace/configuration
