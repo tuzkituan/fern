@@ -255,8 +255,6 @@ popover.fern-peek.warning > contents { border-top: 2px solid #e5a50a; }
 .fern-section { border-top: 1px solid var(--fern-line); }
 /* The divider above draws this line already. */
 .fern-split-after > .fern-section:first-child { border-top: none; }
-/* The title bar's line is right above it. */
-.fern-section.fern-top-section { border-top: none; }
 .fern-section-header { border-radius: 0; padding: 2px 6px 2px 14px; min-height: 22px; }
 .fern-section-header label { font-size: 0.9em; font-weight: bold; }
 .fern-mini { min-height: 18px; min-width: 18px; padding: 0; }
@@ -390,7 +388,6 @@ pub struct Workbench {
     nav_quiet: Cell<bool>,
     /// The preview tab, replaced by the next single-click open.
     preview: RefCell<Option<std::rc::Weak<Editor>>>,
-    open_pending: Cell<bool>,
     activity: Vec<(String, gtk::Button)>,
     explorer: Rc<Explorer>,
     search: Rc<SearchPanel>,
@@ -796,7 +793,6 @@ impl Workbench {
             nav: RefCell::default(),
             nav_quiet: Cell::new(false),
             preview: RefCell::default(),
-            open_pending: Cell::new(false),
             activity,
             explorer,
             search,
@@ -1874,7 +1870,6 @@ impl Workbench {
                 if t.selected_page().is_some() {
                     wb.set_active_group(t);
                 }
-                wb.schedule_open_editors();
                 wb.refresh_outline();
                 wb.refresh_timeline();
                 if wb.settings.borrow().auto_save == "focus_change" {
@@ -1887,7 +1882,6 @@ impl Workbench {
         tabs.connect_n_pages_notify(move |t| {
             if let Some(wb) = w.upgrade() {
                 wb.group_emptied(t);
-                wb.schedule_open_editors();
                 let total: i32 = wb.groups.borrow().iter().map(|(v, _)| v.n_pages()).sum();
                 wb.editor_stack.set_visible_child_name(if total == 0 { "empty" } else { "tabs" });
                 wb.update_status();
@@ -2086,60 +2080,9 @@ impl Workbench {
         }
     }
 
-    /// Rebuilds OPEN EDITORS once the current burst of tab changes is over.
-    fn schedule_open_editors(self: &Rc<Self>) {
-        if self.open_pending.replace(true) {
-            return;
-        }
-        let w = Rc::downgrade(self);
-        glib::idle_add_local_once(move || {
-            let Some(wb) = w.upgrade() else { return };
-            wb.open_pending.set(false);
-            let active = wb.tabs().selected_page().map(|p| p.child());
-            let groups: Vec<Vec<crate::outline::OpenItem>> = wb
-                .groups
-                .borrow()
-                .iter()
-                .map(|(v, _)| {
-                    (0..v.n_pages())
-                        .map(|i| {
-                            let page = v.nth_page(i);
-                            let child = page.child();
-                            let editor = wb.editors.borrow().iter().find(|e| e.root.upcast_ref::<gtk::Widget>() == &child).cloned();
-                            crate::outline::OpenItem {
-                                title: editor.as_ref().map_or_else(|| page.title().to_string(), |e| e.title()),
-                                tooltip: editor
-                                    .as_ref()
-                                    .and_then(|e| e.path.borrow().as_ref().map(|p| p.display().to_string()))
-                                    .unwrap_or_default(),
-                                dirty: editor.as_ref().is_some_and(|e| e.is_dirty()),
-                                active: active.as_ref() == Some(&child),
-                                child,
-                            }
-                        })
-                        .collect()
-                })
-                .collect();
-            let (w1, w2) = (Rc::downgrade(&wb), Rc::downgrade(&wb));
-            wb.sections.set_open(
-                groups,
-                Rc::new(move |c| {
-                    if let Some(wb) = w1.upgrade() {
-                        wb.select_widget(c);
-                    }
-                }),
-                Rc::new(move |c| {
-                    if let Some(wb) = w2.upgrade() {
-                        wb.close_widget(c);
-                    }
-                }),
-            );
-        });
-    }
-
-    /// A single click in the Explorer opens a preview tab that the next one
-    /// replaces; a double-click (`keep`) opens it for good.
-    fn open_from_explorer(self: &Rc<Self>, path: &Path, keep: bool) {
+    /// A single click in the Explorer or Search opens a preview tab that the
+    /// next one replaces; a double-click (`keep`) opens it for good.
+    fn open_from_explorer(self: &Rc<Self>, path: &Path, keep: bool) -> Option<Rc<Editor>> {
         let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         let already = self.editors.borrow().iter().any(|e| e.path.borrow().as_deref() == Some(&path));
         if keep || already || !self.settings.borrow().preview_tabs {
@@ -2593,7 +2536,6 @@ impl Workbench {
         let ew = Rc::downgrade(&editor);
         editor.buffer.connect_modified_changed(move |b| {
             if let Some(wb) = w.upgrade() {
-                wb.schedule_open_editors();
                 // Editing a preview keeps it, as in VS Code.
                 if b.is_modified()
                     && let Some(e) = ew.upgrade() {

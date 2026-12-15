@@ -1,5 +1,5 @@
-//! The Explorer's extra sections, as in VS Code: OPEN EDITORS above the
-//! folder tree and OUTLINE (the active file's symbols) below it.
+//! The Explorer's extra sections, as in VS Code: OUTLINE (the active file's
+//! symbols) and TIMELINE below the folder tree.
 
 use crate::intel::{SYMBOL_KINDS, Sym};
 use adw::prelude::*;
@@ -7,19 +7,8 @@ use gtk::glib;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// One open tab for the OPEN EDITORS list.
-pub struct OpenItem {
-    pub title: String,
-    pub tooltip: String,
-    pub dirty: bool,
-    pub active: bool,
-    pub child: gtk::Widget,
-}
-
 pub struct Sections {
     pub widget: gtk::Box,
-    open_list: gtk::ListBox,
-    open_box: gtk::Box,
     outline_list: gtk::ListBox,
     outline_empty: gtk::Label,
     outline_scroll: gtk::ScrolledWindow,
@@ -163,19 +152,6 @@ fn kind_glyph(kind: u32) -> (&'static str, &'static str) {
 impl Sections {
     /// Wraps the folder tree with the sections.
     pub fn new(tree: &gtk::Widget, timeline: &gtk::Widget) -> Rc<Sections> {
-        let open_list = gtk::ListBox::new();
-        open_list.add_css_class("navigation-sidebar");
-        open_list.set_selection_mode(gtk::SelectionMode::None);
-        // Scrolls, so its divider can make it shorter than its rows.
-        let open_scroll = gtk::ScrolledWindow::builder()
-            .child(&open_list)
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .propagate_natural_height(true)
-            .max_content_height(234)
-            .build();
-        let open_box = section("Open Editors", false, open_scroll.upcast_ref());
-        open_box.add_css_class("fern-top-section");
-
         let outline_list = gtk::ListBox::new();
         outline_list.add_css_class("navigation-sidebar");
         let outline_empty = gtk::Label::builder()
@@ -201,62 +177,16 @@ impl Sections {
         let outline_box = section("Outline", false, outline_content.upcast_ref());
 
         let timeline_box = section("Timeline", false, timeline);
-        let widget = split_sections(&[open_box.clone().upcast(), tree.clone(), outline_box.upcast(), timeline_box.upcast()]);
+        let widget = split_sections(&[tree.clone(), outline_box.upcast(), timeline_box.upcast()]);
 
         Rc::new(Sections {
             widget,
-            open_list,
-            open_box,
             outline_list,
             outline_empty,
             outline_scroll: scroll,
             rows: RefCell::default(),
             handler: RefCell::default(),
         })
-    }
-
-    pub fn set_open(&self, groups: Vec<Vec<OpenItem>>, select: Rc<dyn Fn(&gtk::Widget)>, close: Rc<dyn Fn(&gtk::Widget)>) {
-        self.open_list.remove_all();
-        let many = groups.len() > 1;
-        for (gi, items) in groups.into_iter().enumerate() {
-            if many {
-                let l = gtk::Label::builder().label(format!("GROUP {}", gi + 1)).xalign(0.0).margin_start(6).build();
-                l.add_css_class("caption-heading");
-                l.add_css_class("dim-label");
-                let row = gtk::ListBoxRow::builder().child(&l).activatable(false).selectable(false).build();
-                self.open_list.append(&row);
-            }
-            for it in items {
-                let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-                let close_btn = gtk::Button::from_icon_name("window-close-symbolic");
-                close_btn.add_css_class("flat");
-                close_btn.add_css_class("fern-mini");
-                close_btn.set_tooltip_text(Some("Close"));
-                let c = close.clone();
-                let child = it.child.clone();
-                close_btn.connect_clicked(move |_| c(&child));
-                row.append(&close_btn);
-                let name = gtk::Label::builder()
-                    .label(if it.dirty { format!("● {}", it.title) } else { it.title.clone() })
-                    .xalign(0.0)
-                    .hexpand(true)
-                    .ellipsize(gtk::pango::EllipsizeMode::End)
-                    .tooltip_text(&it.tooltip)
-                    .build();
-                if it.active {
-                    name.add_css_class("heading");
-                }
-                row.append(&name);
-                let r = gtk::ListBoxRow::builder().child(&row).build();
-                let s = select.clone();
-                let child = it.child.clone();
-                let click = gtk::GestureClick::new();
-                click.connect_released(move |_, _, _, _| s(&child));
-                r.add_controller(click);
-                self.open_list.append(&r);
-            }
-        }
-        self.open_box.set_visible(true);
     }
 
     pub fn set_outline(&self, syms: &[Sym], on_pick: Rc<dyn Fn([u32; 4])>) {

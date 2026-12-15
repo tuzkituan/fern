@@ -9,7 +9,7 @@ A code editor for GNOME with VS Code's keys and features in a minimal layout: on
 - **Brackets and guides**: auto-closing and overtyped brackets and quotes, bracket pair colors, indent guides.
 - **Split editors**: `Ctrl+\` shows the file in up to three groups; `Ctrl+1/2/3` focus a group, `Ctrl+Alt+←/→` move the tab. Single clicks in the Explorer and in search results open preview tabs.
 - **Markdown preview**: `Ctrl+Shift+V`, or beside the source with `Ctrl+K V`; it follows typing and scrolling. **Zen mode**: `Ctrl+K Z`, Escape twice to leave.
-- **Explorer**: file tree with git colors, new, rename, trash and copy path, plus OPEN EDITORS and OUTLINE sections.
+- **Explorer**: file tree with git colors, new, rename, trash and copy path, plus OUTLINE and TIMELINE sections.
 - **Quick open and commands**: `Ctrl+P` fuzzy file finder, `Ctrl+Shift+P` command palette, `Ctrl+G` go to line, `Ctrl+Shift+O` go to symbol, `Ctrl+R` recent folders.
 - **Search and replace in files**: `Ctrl+Shift+F` / `Ctrl+Shift+H`, honours `.gitignore`, with case, whole word and regex.
 - **Source control**: changes and staged changes, stage, unstage and discard, commit, pull, push, fetch, sync, stash, side-by-side diffs and change bars in the gutter. Click a change bar (or `Alt+F3`) to see that change with Stage and Revert. Inline blame on the caret line, a branch picker that creates and deletes branches, and a COMMITS history whose files open as diffs.
