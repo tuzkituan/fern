@@ -28,6 +28,7 @@ mod multicursor;
 mod nav;
 mod outline;
 mod palette;
+mod project_settings;
 mod search;
 mod runbar;
 mod runnables;

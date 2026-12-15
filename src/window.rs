@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use sourceview5::prelude::ViewExt as _;
 
 fn initialize_args(kind: &str) -> Value {
     json!({"clientID": "fern", "clientName": "Fern", "adapterID": kind, "linesStartAt1": true, "columnsStartAt1": true,
@@ -428,6 +429,8 @@ pub struct Workbench {
     install_offered: RefCell<std::collections::HashSet<String>>,
     workspace: RefCell<Option<PathBuf>>,
     files: RefCell<Option<Rc<Vec<String>>>>,
+    /// Each project's .vscode/settings.json, with the file's time when read.
+    project_settings: RefCell<std::collections::HashMap<PathBuf, (Option<std::time::SystemTime>, Rc<crate::project_settings::ProjectSettings>)>>,
     untitled: Cell<u32>,
     css: gtk::CssProvider,
     zoom: Cell<i32>,
@@ -835,6 +838,7 @@ impl Workbench {
             install_offered: RefCell::default(),
             workspace: RefCell::default(),
             files: RefCell::default(),
+            project_settings: RefCell::default(),
             untitled: Cell::new(0),
             css,
             zoom: Cell::new(0),
@@ -1734,7 +1738,7 @@ impl Workbench {
         });
         crate::settings::apply_app_font(&s.app_font);
         for e in self.editors.borrow().iter() {
-            e.apply_settings(&s);
+            e.apply_settings(&self.effective_settings(e));
         }
         self.terminals.configure(&s.terminal_font, &s.terminal_shell, s.terminal_scrollback);
         self.explorer.set_exclude(s.exclude.clone());
@@ -2521,6 +2525,8 @@ impl Workbench {
             }
         })));
         editor.intel.root_dir.replace(self.workspace.borrow().clone());
+        // The project's own tab size and the like.
+        editor.apply_settings(&self.effective_settings(&editor));
         // Before the tab shows, so the breadcrumbs do not pop in after it.
         crate::intel::update_crumbs(&editor);
         let w = Rc::downgrade(self);
@@ -2840,8 +2846,25 @@ impl Workbench {
         self.format_and_write(editor);
     }
 
-    fn save_action_kinds(&self, _editor: &Editor) -> Vec<String> {
-        self.settings.borrow().code_actions_on_save.clone()
+    fn save_action_kinds(&self, editor: &Editor) -> Vec<String> {
+        self.effective_settings(editor).code_actions_on_save
+    }
+
+    /// The user's settings with the file's project's .vscode/settings.json
+    /// over them, read again when that file changes.
+    fn effective_settings(&self, e: &Editor) -> crate::settings::Settings {
+        let user = self.settings.borrow().clone();
+        let Some(path) = e.path.borrow().clone() else { return user };
+        let root = self.project_root(&path);
+        let modified = std::fs::metadata(root.join(".vscode/settings.json")).and_then(|m| m.modified()).ok();
+        let cached = self.project_settings.borrow().get(&root).filter(|(t, _)| *t == modified).map(|(_, p)| p.clone());
+        let project = cached.unwrap_or_else(|| {
+            let p = Rc::new(crate::project_settings::load(&root));
+            self.project_settings.borrow_mut().insert(root, (modified, p.clone()));
+            p
+        });
+        let lang = e.source_language_id().map(|l| lsp::language_id(&l).to_string()).unwrap_or_default();
+        project.apply(&user, &lang)
     }
 
     /// Code actions of each kind from every server of the file (ESLint's fix
@@ -2889,7 +2912,7 @@ impl Workbench {
     }
 
     fn format_and_write(self: &Rc<Self>, editor: &Rc<Editor>) {
-        let format = self.settings.borrow().format_on_save
+        let format = self.effective_settings(editor).format_on_save
             && (self.project_formatter(editor).is_some()
                 || editor.lsp_link().is_some_and(|(c, _)| c.has_capability("documentFormattingProvider")));
         if format {
@@ -2907,7 +2930,7 @@ impl Workbench {
 
     fn write_now(self: &Rc<Self>, editor: &Editor) {
         {
-            let s = self.settings.borrow();
+            let s = self.effective_settings(editor);
             if s.trim_trailing_whitespace {
                 editor.trim_trailing_whitespace();
             }
@@ -2926,6 +2949,10 @@ impl Workbench {
         self.refresh_timeline();
         self.update_tab(editor);
         self.scm.schedule_refresh();
+        // A project's settings apply to its open files at once.
+        if editor.path.borrow().as_ref().is_some_and(|p| p.ends_with(".vscode/settings.json")) {
+            self.apply_settings();
+        }
         let lang = editor.source_language_id().map(|l| lsp::language_id(&l).to_string()).unwrap_or_default();
         let reloads = self
             .run_session
@@ -5260,10 +5287,7 @@ impl Workbench {
             return;
         };
         editor.flush_changes();
-        let (tab, spaces) = {
-            let s = self.settings.borrow();
-            (s.tab_width, s.insert_spaces)
-        };
+        let (tab, spaces) = (editor.view.tab_width(), editor.view.is_insert_spaces_instead_of_tabs());
         let e = editor.clone();
         let w = Rc::downgrade(self);
         glib::spawn_future_local(async move {
@@ -5474,8 +5498,8 @@ impl Workbench {
             w.set_visible(visible);
         }
         if let Some(e) = editor {
-            let s = self.settings.borrow();
-            self.status.indent.set_text(&if s.insert_spaces { format!("Spaces: {}", s.tab_width) } else { format!("Tab Size: {}", s.tab_width) });
+            let (tab, spaces) = (e.view.tab_width(), e.view.is_insert_spaces_instead_of_tabs());
+            self.status.indent.set_text(&if spaces { format!("Spaces: {tab}") } else { format!("Tab Size: {tab}") });
             self.status.eol.set_text(if e.is_crlf() { "CRLF" } else { "LF" });
             self.status.language.set_text(&e.language_name());
         }
