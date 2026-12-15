@@ -1538,9 +1538,10 @@ impl Workbench {
         }));
         let w = Rc::downgrade(self);
         *self.search.on_open.borrow_mut() = Some(Box::new(move |path, line, col| {
-            if let Some(wb) = w.upgrade() {
-                wb.open_location(&path, line, col);
-            }
+            if let Some(wb) = w.upgrade()
+                && let Some(e) = wb.open_from_explorer(&path, false) {
+                    e.goto(line, col);
+                }
         }));
 
         let w = Rc::downgrade(self);
@@ -2153,18 +2154,18 @@ impl Workbench {
         let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         let already = self.editors.borrow().iter().any(|e| e.path.borrow().as_deref() == Some(&path));
         if keep || already || !self.settings.borrow().preview_tabs {
-            if let Some(e) = self.open_file(&path)
-                && keep {
-                    self.pin(&e);
-                }
-            return;
+            let e = self.open_file(&path);
+            if let Some(e) = e.as_ref().filter(|_| keep) {
+                self.pin(e);
+            }
+            return e;
         }
         let old = self.preview.borrow().as_ref().and_then(std::rc::Weak::upgrade);
         let old_pos = old.as_ref().filter(|o| !o.is_dirty()).and_then(|o| {
             let v = self.group_of(&o.root)?;
             Some((v.clone(), v.page_position(&v.page(&o.root))))
         });
-        let Some(e) = self.open_file(&path) else { return };
+        let e = self.open_file(&path)?;
         if let Some(old) = old.filter(|o| !o.is_dirty() && !Rc::ptr_eq(o, &e)) {
             // The new preview takes the old one's place in the tab strip.
             if let Some((v, pos)) = old_pos
@@ -2179,6 +2180,7 @@ impl Workbench {
         page.set_indicator_icon(Some(&gio::ThemedIcon::new("view-reveal-symbolic")));
         page.set_indicator_tooltip("Preview: edit the file, double-click it or click here to keep it open");
         page.set_indicator_activatable(true);
+        Some(e)
     }
 
     /// Turns a preview tab into a normal one.
