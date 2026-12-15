@@ -398,6 +398,9 @@ pub struct Workbench {
     scm_badge: gtk::Label,
     diffs: RefCell<Vec<Rc<DiffView>>>,
     git_head: RefCell<Option<String>>,
+    /// Changed files by repository, for the Explorer's colors: in a folder
+    /// of repositories, those of each one Source Control has shown.
+    git_marks: RefCell<std::collections::HashMap<PathBuf, std::collections::HashMap<PathBuf, char>>>,
     panel: gtk::Box,
     panel_stack: gtk::Stack,
     panel_switcher: adw::ToggleGroup,
@@ -812,6 +815,7 @@ impl Workbench {
             scm_badge,
             diffs: RefCell::default(),
             git_head: RefCell::default(),
+            git_marks: RefCell::default(),
             panel,
             panel_stack,
             panel_switcher,
@@ -1894,6 +1898,7 @@ impl Workbench {
                 // The Explorer follows the active file, as VS Code's does.
                 if let Some(path) = wb.active_editor().and_then(|e| e.path.borrow().clone()) {
                     wb.explorer.reveal(&path, false);
+                    wb.follow_repo(&path);
                 }
                 // Run and debug follow the file's project.
                 wb.refresh_run_bar();
@@ -3086,6 +3091,17 @@ impl Workbench {
 
     // ---- workspace ----
 
+    /// In a folder of repositories, shows the one holding `file` in Source
+    /// Control; false when none does.
+    fn follow_repo(&self, file: &Path) -> bool {
+        let repo = self.scm.repos().into_iter().filter(|r| file.starts_with(r)).max_by_key(|r| r.as_os_str().len());
+        let Some(repo) = repo else { return false };
+        if self.scm.workspace().as_ref() != Some(&repo) {
+            self.scm.set_workspace(&repo);
+        }
+        true
+    }
+
     pub fn open_folder(self: &Rc<Self>, path: &Path) {
         let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         self.workspace.replace(Some(path.clone()));
@@ -3095,7 +3111,26 @@ impl Workbench {
         }
         self.explorer.set_root(&path);
         self.search.set_root(&path);
+        self.git_marks.borrow_mut().clear();
+        self.scm.set_repos(&path, Vec::new());
         self.scm.set_workspace(&path);
+        // A folder of repositories: Source Control shows one at a time.
+        let w = Rc::downgrade(self);
+        let dir = path.clone();
+        glib::spawn_future_local(async move {
+            let d = dir.clone();
+            let repos = gio::spawn_blocking(move || if git::toplevel(&d).is_some() { Vec::new() } else { git::repos_in(&d) }).await.unwrap_or_default();
+            let Some(wb) = w.upgrade() else { return };
+            if repos.is_empty() || wb.workspace.borrow().as_deref() != Some(dir.as_path()) {
+                return;
+            }
+            let first = repos[0].clone();
+            wb.scm.set_repos(&dir, repos);
+            match wb.active_editor().and_then(|e| e.path.borrow().clone()) {
+                Some(p) if wb.follow_repo(&p) => {}
+                _ => wb.scm.set_workspace(&first),
+            }
+        });
         self.files.take();
         {
             let mut recent = self.recent.borrow_mut();
@@ -3837,7 +3872,11 @@ impl Workbench {
         for c in st.unstaged.iter().chain(st.staged.iter()) {
             marks.entry(st.root.join(&c.path)).or_insert(c.status);
         }
-        self.explorer.set_git(marks);
+        if in_repo {
+            self.git_marks.borrow_mut().insert(st.root.clone(), marks);
+        }
+        let all = self.git_marks.borrow().values().flatten().map(|(p, c)| (p.clone(), *c)).collect();
+        self.explorer.set_git(all);
         // HEAD moved (commit, checkout, pull): the gutter bases are stale.
         let head = Some(st.head.clone());
         if *self.git_head.borrow() != head {

@@ -400,6 +400,31 @@ pub fn commit_files(root: &Path, hash: &str) -> Vec<(char, String)> {
         .collect()
 }
 
+/// The repositories in a folder that is not one: its folders, and theirs,
+/// that hold a `.git`.
+pub fn repos_in(dir: &Path) -> Vec<PathBuf> {
+    let subdirs = |d: &Path| -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = std::fs::read_dir(d)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && !e.file_name().to_string_lossy().starts_with('.'))
+            .map(|e| e.path())
+            .collect();
+        v.sort();
+        v
+    };
+    let mut out = Vec::new();
+    for d in subdirs(dir) {
+        if d.join(".git").exists() {
+            out.push(d);
+        } else if d.file_name().is_none_or(|n| n != "node_modules") {
+            out.extend(subdirs(&d).into_iter().filter(|s| s.join(".git").exists()));
+        }
+    }
+    out
+}
+
 pub fn toplevel(dir: &Path) -> Option<PathBuf> {
     run(dir, &["rev-parse", "--show-toplevel"]).ok().map(|s| PathBuf::from(s.trim()))
 }
@@ -512,6 +537,11 @@ pub struct ScmPanel {
     list: gtk::ListBox,
     title: gtk::Label,
     workspace: RefCell<Option<PathBuf>>,
+    /// The repositories of a folder of them, to switch between.
+    repos: RefCell<Vec<PathBuf>>,
+    repo_picker: gtk::DropDown,
+    /// Set while the picker is changed from code.
+    picking: Cell<bool>,
     pub status: RefCell<Option<Status>>,
     rows: RefCell<Vec<Option<(String, bool, char)>>>,
     busy: Cell<bool>,
@@ -633,6 +663,17 @@ impl ScmPanel {
 
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 4);
         widget.append(&header);
+        // A folder of repositories: which one the view shows.
+        let repo_picker = gtk::DropDown::builder()
+            .model(&gtk::StringList::new(&[]))
+            .enable_search(true)
+            .tooltip_text("Repository")
+            .margin_start(14)
+            .margin_end(6)
+            .visible(false)
+            .build();
+        repo_picker.set_expression(Some(gtk::PropertyExpression::new(gtk::StringObject::static_type(), None::<gtk::Expression>, "string")));
+        widget.append(&repo_picker);
         // VS Code's thin running bar under the view title.
         // Floats over the top edge of the view, so showing it moves nothing.
         let progress = gtk::ProgressBar::builder()
@@ -654,6 +695,9 @@ impl ScmPanel {
             list,
             title,
             workspace: RefCell::default(),
+            repos: RefCell::default(),
+            repo_picker: repo_picker.clone(),
+            picking: Cell::new(false),
             status: RefCell::default(),
             rows: RefCell::default(),
             busy: Cell::new(false),
@@ -669,6 +713,14 @@ impl ScmPanel {
             collapsed: RefCell::default(),
         });
         panel.me.replace(Rc::downgrade(&panel));
+        let w = Rc::downgrade(&panel);
+        repo_picker.connect_selected_notify(move |d| {
+            let Some(p) = w.upgrade() else { return };
+            let repo = p.repos.borrow().get(d.selected() as usize).cloned();
+            if let (false, Some(repo)) = (p.picking.get(), repo) {
+                p.set_workspace(&repo);
+            }
+        });
 
         let refresh = gtk::Button::builder().icon_name("view-refresh-symbolic").tooltip_text("Refresh").build();
         refresh.add_css_class("flat");
@@ -836,7 +888,33 @@ impl ScmPanel {
 
     pub fn set_workspace(&self, path: &Path) {
         self.workspace.replace(Some(path.to_path_buf()));
+        if let Some(i) = self.repos.borrow().iter().position(|r| r == path) {
+            self.picking.set(true);
+            self.repo_picker.set_selected(i as u32);
+            self.picking.set(false);
+        }
         self.refresh();
+    }
+
+    pub fn repos(&self) -> Vec<PathBuf> {
+        self.repos.borrow().clone()
+    }
+
+    /// The folder the view shows the repository of.
+    pub fn workspace(&self) -> Option<PathBuf> {
+        self.workspace.borrow().clone()
+    }
+
+    /// A folder's repositories, named relative to `base`; the picker shows
+    /// when there are several.
+    pub fn set_repos(&self, base: &Path, repos: Vec<PathBuf>) {
+        let names: Vec<String> = repos.iter().map(|r| r.strip_prefix(base).unwrap_or(r).to_string_lossy().into_owned()).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        self.picking.set(true);
+        self.repo_picker.set_model(Some(&gtk::StringList::new(&names)));
+        self.picking.set(false);
+        self.repo_picker.set_visible(repos.len() > 1);
+        self.repos.replace(repos);
     }
 
     /// Refreshes after a short delay, so bursts of saves cost one `git status`.
@@ -1506,6 +1584,20 @@ fn toast(widget: &impl IsA<gtk::Widget>, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_repositories_of_a_folder() {
+        let dir = std::env::temp_dir().join(format!("fern-repos-{}", std::process::id()));
+        for d in ["auth/.git", "group/billing/.git", "group/notes", "node_modules/x/.git", ".cache/y/.git", "plain"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        // A worktree's .git is a file.
+        std::fs::create_dir_all(dir.join("wt")).unwrap();
+        std::fs::write(dir.join("wt/.git"), "gitdir: elsewhere").unwrap();
+        let found = repos_in(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(found, [dir.join("auth"), dir.join("group/billing"), dir.join("wt")]);
+    }
 
     #[test]
     fn describes_changes() {
