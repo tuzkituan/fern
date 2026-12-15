@@ -213,7 +213,49 @@ program = "${file}"              # ${file}, ${workspaceFolder}, ${device}
 cwd = "${workspaceFolder}"
 ```
 
-Adapters that serve DAP over TCP set `connect = "tcp"` and put `${port}` in `command`; child sessions they ask for are opened on the same port. `requires` names a file the adapter needs (`${home}` works there and in `command`), and `install` is offered when it is missing. See the Node debugger in `extensions/typescript/extension.toml`.
+Adapters that serve DAP over TCP set `connect = "tcp"` and put `${port}` in `command`; child sessions they ask for are opened on the same port. `requires` names a file the adapter needs (`${home}` works there and in `command`), and `install` is offered when it is missing. Programs the adapter asks to run in a terminal (`runInTerminal`) open in a Terminal tab.
+
+A launch.json configuration of the debugger's own `type` is laid over `arguments`; `types` lists other types it runs as they are, `request` included (`attach` works). When several match, `F5` asks which and remembers it; *Debug: Select and Start Debugging* asks again. A type the adapter cannot take as it is gets an `adapt` table, the arguments to send instead, where `${config:key}` is the configuration's value:
+
+```toml
+types = ["node-terminal"]
+
+[debugger.adapt.node-terminal]   # VS Code's terminal launch, as a shell command
+type = "pwa-node"
+request = "launch"
+runtimeExecutable = "/bin/sh"
+runtimeArgs = ["-c", "${config:command}"]
+console = "integratedTerminal"
+```
+
+See the NestJS and Node debuggers in `extensions/typescript/extension.toml`.
+
+### `[[test]]`
+
+A play mark in the gutter beside each test of a test file; clicking it offers Run (in a terminal) and Debug.
+
+```toml
+[[test]]
+name = "Jest"
+languages = ["typescript", "javascript"]
+files = ["*.spec.ts", "*.test.ts"]   # one `*` allowed
+activation = ["package.json#jest"]
+pattern = """^\\s*(?:describe|it|test)\\s*\\(\\s*'(?P<name>[^']*)'"""
+command = ["npx", "jest", "{file}", "-t", "{name}"]
+debug_type = "node-terminal"
+```
+
+`pattern` runs on each line; its `name` group is the test's title (for alternatives, the first of `name2`, `name3`... that matched). In `command`, `{file}` is the file's path and `{name}` the title as a regex. Debug starts the project's debugger with a launch configuration of type `debug_type` whose `command` is that command line.
+
+### `[[file_type]]`
+
+The language for files whose names GtkSourceView does not know.
+
+```toml
+[[file_type]]
+language = "sh"                  # a GtkSourceView language id
+patterns = [".env", ".env.*", "*.env"]
+```
 
 ### `[[color]]`
 
