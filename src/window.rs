@@ -2517,6 +2517,8 @@ impl Workbench {
             }
         })));
         editor.intel.root_dir.replace(self.workspace.borrow().clone());
+        // Before the tab shows, so the breadcrumbs do not pop in after it.
+        crate::intel::update_crumbs(&editor);
         let w = Rc::downgrade(self);
         editor.git.on_repo_changed.replace(Some(Rc::new(move || {
             if let Some(wb) = w.upgrade() {

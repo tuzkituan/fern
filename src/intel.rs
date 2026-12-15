@@ -125,7 +125,8 @@ pub struct State {
 
 impl State {
     pub fn new() -> State {
-        let crumbs = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        // Hidden until update_crumbs says there is a path to show.
+        let crumbs = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).visible(false).build();
         crumbs.add_css_class("fern-crumbs");
         let sticky = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Start).visible(false).build();
         sticky.add_css_class("fern-sticky");
