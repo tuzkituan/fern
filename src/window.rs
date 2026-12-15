@@ -575,6 +575,11 @@ impl Workbench {
             }
             activity.push((name.to_string(), b));
         }
+        // Settings, at the bottom as in VS Code.
+        switcher.append(&gtk::Box::builder().vexpand(true).build());
+        let settings_button = flat_button("emblem-system-symbolic", "Settings (Ctrl+,)");
+        settings_button.set_action_name(Some("win.settings"));
+        switcher.append(&settings_button);
 
         // ---- editors ----
         let (tabs, group_box) = make_group();
