@@ -204,11 +204,13 @@ const CSS: &str = "
 /* Sidebar text a step below the code's, as in VS Code. */
 .fern-sidebar { background-color: var(--fern-bg); color: alpha(var(--window-fg-color), 0.8); }
 .fern-sidebar list, .fern-sidebar listview { background: transparent; }
-.fern-sidebar .navigation-sidebar > row { min-height: 26px; padding-top: 0; padding-bottom: 0; margin-top: 0; margin-bottom: 0; }
+/* Row content starts 14px in, under the view's title (6px margin, 8px padding). */
+.fern-sidebar .navigation-sidebar > row { min-height: 26px; padding: 0 8px; margin: 0 6px; }
 .fern-headerbar { background-color: var(--fern-bg); box-shadow: inset 0 -1px var(--fern-line); }
 .fern-body { background-color: var(--fern-bg); }
 .fern-body > separator, .fern-body paned > separator { background: var(--fern-line); min-width: 1px; min-height: 1px; }
-.fern-sidebar-header { padding: 6px 6px 6px 14px; min-height: 30px; }
+/* As tall as its buttons, so titles line up whether a view has buttons or not. */
+.fern-sidebar-header { padding: 6px 6px 6px 14px; min-height: 34px; }
 .fern-sidebar-header .heading { font-size: 0.95em; }
 .fern-panel { background-color: var(--fern-bg); }
 .fern-panel-header { padding: 2px 6px; }
@@ -255,7 +257,7 @@ popover.fern-peek.warning > contents { border-top: 2px solid #e5a50a; }
 .fern-split-after > .fern-section:first-child { border-top: none; }
 /* The title bar's line is right above it. */
 .fern-section.fern-top-section { border-top: none; }
-.fern-section-header { border-radius: 0; padding: 2px 6px; min-height: 22px; }
+.fern-section-header { border-radius: 0; padding: 2px 6px 2px 14px; min-height: 22px; }
 .fern-section-header label { font-size: 0.9em; font-weight: bold; }
 .fern-mini { min-height: 18px; min-width: 18px; padding: 0; }
 .fern-sym-fn { color: #b180d7; }

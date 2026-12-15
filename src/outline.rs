@@ -183,8 +183,8 @@ impl Sections {
             .wrap(true)
             .margin_top(8)
             .margin_bottom(8)
-            .margin_start(12)
-            .margin_end(12)
+            .margin_start(14)
+            .margin_end(14)
             .xalign(0.0)
             .build();
         outline_empty.add_css_class("dim-label");

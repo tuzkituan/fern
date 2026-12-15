@@ -134,7 +134,7 @@ impl DebugView {
         header.add_css_class("fern-sidebar-header");
         header.append(&title);
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        bar.set_margin_start(6);
+        bar.set_margin_start(9);
         for (icon, tip, action) in [
             ("media-playback-start-symbolic", "Start Debugging / Continue (F5)", "win.debug-continue"),
             ("media-playback-pause-symbolic", "Pause (F6)", "win.debug-pause"),
@@ -152,8 +152,8 @@ impl DebugView {
             .label("Not debugging. Press F5 to debug with the project's extension, F9 for a breakpoint.")
             .xalign(0.0)
             .wrap(true)
-            .margin_start(10)
-            .margin_end(10)
+            .margin_start(14)
+            .margin_end(14)
             .margin_bottom(4)
             .build();
         status.add_css_class("dim-label");

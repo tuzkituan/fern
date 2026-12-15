@@ -576,8 +576,8 @@ impl ScmPanel {
         commit.add_css_class("suggested-action");
 
         let compose = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        compose.set_margin_start(10);
-        compose.set_margin_end(10);
+        compose.set_margin_start(14);
+        compose.set_margin_end(14);
         compose.set_margin_bottom(6);
         compose.append(&frame);
         compose.append(&commit);

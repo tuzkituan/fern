@@ -168,12 +168,12 @@ impl SearchPanel {
         fields.append(&find_row);
         fields.append(&replace_row);
         let form = gtk::Box::new(gtk::Orientation::Horizontal, 2);
-        form.set_margin_start(4);
+        form.set_margin_start(10);
         form.set_margin_end(8);
         form.append(&replace_toggle);
         form.append(&fields);
 
-        let status = gtk::Label::builder().xalign(0.0).margin_start(12).margin_top(6).margin_bottom(2).build();
+        let status = gtk::Label::builder().xalign(0.0).margin_start(14).margin_top(6).margin_bottom(2).build();
         status.add_css_class("dim-label");
         status.add_css_class("caption");
 
