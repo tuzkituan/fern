@@ -39,6 +39,7 @@ mod terminal;
 mod timeline;
 mod view;
 mod viewer;
+mod update;
 mod window;
 
 use adw::prelude::*;
@@ -59,6 +60,7 @@ fn workbench(app: &adw::Application, restore: bool) -> Rc<Workbench> {
     }
     let wb = Workbench::new(app);
     wb.restore_session(restore);
+    wb.check_for_updates(false);
     WORKBENCH.with_borrow_mut(|w| *w = Some(wb.clone()));
     wb
 }

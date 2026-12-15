@@ -52,6 +52,10 @@ pub struct Settings {
     pub exclude: Vec<String>,
     pub restore_session: bool,
 
+    // Updates
+    /// "auto" installs new releases, "notify" only says so, "off" never looks.
+    pub updates: String,
+
     // Terminal
     pub terminal_font: String,
     /// Empty means $SHELL.
@@ -118,6 +122,7 @@ impl Default for Settings {
             trim_trailing_whitespace: false,
             insert_final_newline: false,
             exclude: vec![".git".into(), ".svn".into(), ".hg".into(), ".DS_Store".into()],
+            updates: "auto".into(),
             restore_session: true,
             terminal_font: CODE_FONT.into(),
             terminal_shell: String::new(),

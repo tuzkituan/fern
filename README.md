@@ -20,6 +20,12 @@ A code editor for GNOME with VS Code's keys and features in a minimal layout: on
 - **Shell environment**: started from the app grid, Fern still finds what your shell's startup files add to `PATH` (flutter, bun, node), as VS Code does.
 - **Settings**: a searchable Settings tab (`Ctrl+,`) for theme, editor themes, font, tabs, wrapping, whitespace, ruler, auto save, format on save, excludes, terminal and language servers, plus a Keyboard Shortcuts view (`Ctrl+K Ctrl+S`).
 
+## Install
+
+Download `fern-<version>-<arch>-linux.tar.gz` from [Releases](https://github.com/tuzkituan/fern/releases), unpack it and run `./install.sh` (to `~/.local`, or set `PREFIX`).
+
+Fern then updates itself: on start it installs a new release in the background and asks you to restart. Settings, under Updates, can make it only notify or stop looking; *Help: Check for Updates* looks at any time.
+
 ## Build
 
 Ubuntu or Debian:
@@ -31,6 +37,8 @@ cargo build --release
 ```
 
 To install it with a launcher in the app grid, run `./install.sh` (to `~/.local`, or set `PREFIX`).
+
+To publish a release, run `./release.sh <version>` on `main` with a clean tree: it bumps the version, tags, builds, pushes and uploads the GitHub release the updater installs from. It needs `gh`.
 
 ## Settings
 

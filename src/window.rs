@@ -119,6 +119,7 @@ pub const COMMANDS: &[Command] = &[
     Command { title: "Extensions: New Extension", action: "new-extension" },
     Command { title: "Extensions: Reload Extensions", action: "reload-extensions" },
     Command { title: "Extensions: Open Guide", action: "extension-guide" },
+    Command { title: "Help: Check for Updates", action: "check-for-updates" },
     Command { title: "Markdown: Open Preview", action: "markdown-preview" },
     Command { title: "Markdown: Open Preview to the Side", action: "markdown-preview-side" },
     Command { title: "View: Toggle Zen Mode", action: "zen-mode" },
@@ -515,7 +516,7 @@ impl Workbench {
         menu.append_section(None, &section(&[("Save", "win.save"), ("Save As…", "win.save-as"), ("Save All", "win.save-all")]));
         menu.append_section(None, &section(&[("Command Palette", "win.command-palette"), ("New Terminal", "win.new-terminal")]));
         menu.append_section(None, &section(&[("Settings", "win.settings"), ("Keyboard Shortcuts", "win.shortcuts"), ("Color Theme", "win.color-theme")]));
-        menu.append_section(None, &section(&[("About Fern", "win.about")]));
+        menu.append_section(None, &section(&[("Check for Updates", "win.check-for-updates"), ("About Fern", "win.about")]));
         let menu_button = gtk::MenuButton::builder().icon_name("open-menu-symbolic").menu_model(&menu).primary(true).build();
         header.pack_end(&menu_button);
         let palette_button = flat_button("system-search-symbolic", "Command Palette (Ctrl+Shift+P)");
@@ -1312,6 +1313,7 @@ impl Workbench {
             "show-logs" => self.show_panel_page("logs"),
             "new-extension" => self.new_extension(),
             "extension-guide" => self.extension_guide(),
+            "check-for-updates" => self.check_for_updates(true),
             "open-extensions-folder" => {
                 let dir = crate::extensions::user_dir();
                 let _ = std::fs::create_dir_all(&dir);
@@ -4400,6 +4402,48 @@ impl Workbench {
         page.set_icon(Some(&gio::ThemedIcon::new("help-browser-symbolic")));
         tabs.set_selected_page(&page);
         self.previews.borrow_mut().push(guide);
+    }
+
+    /// Looks for a new release: on start as the Updates setting says, or
+    /// when asked (`manual`), which always reports and never installs.
+    pub fn check_for_updates(self: &Rc<Self>, manual: bool) {
+        let mode = self.settings.borrow().updates.clone();
+        if !manual && (mode == "off" || crate::update::is_dev_build()) {
+            return;
+        }
+        let w = Rc::downgrade(self);
+        crate::update::check(!manual && mode == "auto", move |o| {
+            if let Some(wb) = w.upgrade() {
+                wb.update_outcome(o, manual);
+            }
+        });
+    }
+
+    fn update_outcome(self: &Rc<Self>, o: crate::update::Outcome, manual: bool) {
+        use crate::update::Outcome;
+        match o {
+            Outcome::UpToDate if manual => self.toast(&format!("Fern {} is the latest version", crate::update::current())),
+            Outcome::Installed(v) => self.toast(&format!("Fern {v} is installed: restart Fern to use it")),
+            Outcome::Failed(e) if manual => self.toast(&format!("Could not update Fern: {e}")),
+            Outcome::Available(r) => {
+                let Some(overlay) = self.status.widget.ancestor(adw::ToastOverlay::static_type()).and_downcast::<adw::ToastOverlay>() else { return };
+                let toast = adw::Toast::builder().title(format!("Fern {} is available", r.version)).button_label("Update").timeout(0).build();
+                let w = Rc::downgrade(self);
+                let r = std::cell::Cell::new(Some(r));
+                toast.connect_button_clicked(move |_| {
+                    let (Some(wb), Some(r)) = (w.upgrade(), r.take()) else { return };
+                    wb.toast(&format!("Downloading Fern {}…", r.version));
+                    let w = Rc::downgrade(&wb);
+                    crate::update::install_release(r, move |o| {
+                        if let Some(wb) = w.upgrade() {
+                            wb.update_outcome(o, true);
+                        }
+                    });
+                });
+                overlay.add_toast(toast);
+            }
+            _ => {}
+        }
     }
 
     // ---- debugging ----

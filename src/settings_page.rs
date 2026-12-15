@@ -25,6 +25,7 @@ struct Searchable {
 }
 
 const WHITESPACE: [(&str, &str); 3] = [("none", "None"), ("trailing", "Trailing"), ("all", "All")];
+const UPDATES: [(&str, &str); 3] = [("auto", "Install Automatically"), ("notify", "Only Notify"), ("off", "Off")];
 const AUTO_SAVE: [(&str, &str); 3] = [("off", "Off"), ("after_delay", "After Delay"), ("focus_change", "On Focus Change")];
 
 /// A language server as the Settings page lists it.
@@ -258,6 +259,9 @@ impl SettingsPage {
         entry(&g, "Exclude", "comma separated names", &s.exclude.join(", "), |s, v| {
             s.exclude = v.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
         });
+
+        let g = group("Updates", None);
+        combo(&g, "Updates", "On start, look for a new release of Fern and install it, or only say so", &UPDATES, &s.updates, |s, v| s.updates = v);
 
         let g = group("Terminal", None);
         font(&g, "Font", "Family and size of terminal text", &s.terminal_font, |s, v| s.terminal_font = v);

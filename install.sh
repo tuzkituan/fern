@@ -1,12 +1,19 @@
 #!/bin/sh
-# Build Fern and install it for the current user (or under PREFIX).
+# Install Fern for the current user (or under PREFIX), building it first in a
+# source checkout.
 set -eu
 cd "$(dirname "$0")"
 prefix="${PREFIX:-$HOME/.local}"
 id=io.github.tuzkituan.Fern
 
-cargo build --release
-install -Dm755 target/release/fern "$prefix/bin/fern"
+# From a source checkout, build; from a release download, use its binary.
+if [ -f Cargo.toml ]; then
+    cargo build --release
+    bin=target/release/fern
+else
+    bin=fern
+fi
+install -Dm755 "$bin" "$prefix/bin/fern"
 # GNOME Shell's PATH often lacks ~/.local/bin and hides launchers it cannot
 # resolve, so point the launcher at the installed binary directly.
 mkdir -p "$prefix/share/applications"
