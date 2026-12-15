@@ -1415,7 +1415,7 @@ impl Workbench {
             }
             "split-terminal" => {
                 self.show_panel_page("terminal");
-                self.terminals.split(self.workspace.borrow().as_deref());
+                self.terminals.split(self.active_root().as_deref());
             }
             "kill-terminal" => self.terminals.kill_current(),
             "run-task" => self.pick_task(None),
@@ -1427,7 +1427,7 @@ impl Workbench {
             },
             "new-terminal" => {
                 self.show_panel_page("terminal");
-                self.terminals.spawn(self.workspace.borrow().as_deref());
+                self.terminals.spawn(self.active_root().as_deref());
             }
             "show-explorer" => self.show_sidebar_page("explorer"),
             "show-extensions" => self.show_sidebar_page("extensions"),
@@ -1712,7 +1712,7 @@ impl Workbench {
 
     fn ensure_terminal(&self) {
         if self.terminals.view.n_pages() == 0 {
-            self.terminals.spawn(self.workspace.borrow().as_deref());
+            self.terminals.spawn(self.active_root().as_deref());
         }
     }
 
@@ -1881,6 +1881,8 @@ impl Workbench {
                 if let Some(path) = wb.active_editor().and_then(|e| e.path.borrow().clone()) {
                     wb.explorer.reveal(&path, false);
                 }
+                // Run and debug follow the file's project.
+                wb.refresh_run_bar();
                 wb.refresh_outline();
                 wb.refresh_timeline();
                 if wb.settings.borrow().auto_save == "focus_change" {
@@ -3197,18 +3199,19 @@ impl Workbench {
     /// The open folder if the file is inside it, else the nearest folder with
     /// a project marker, else the file's folder.
     fn project_root(&self, file: &Path) -> PathBuf {
-        if let Some(ws) = self.workspace.borrow().as_ref()
-            && file.starts_with(ws) {
-                return ws.clone();
-            }
         let mut markers = crate::extensions::root_markers(&self.active_extensions());
         markers.push(".git".into());
-        let parent = file.parent().unwrap_or(Path::new("/"));
-        parent
-            .ancestors()
-            .find(|d| markers.iter().any(|m| d.join(m).exists()))
-            .unwrap_or(parent)
-            .to_path_buf()
+        crate::extensions::project_root(file, self.workspace.borrow().as_deref(), &markers)
+    }
+
+    /// The active file's project, else the workspace: where F5, tasks,
+    /// extension commands and new terminals run, so each service of a
+    /// folder of services runs in its own folder.
+    fn active_root(&self) -> Option<PathBuf> {
+        match self.active_editor().and_then(|e| e.path.borrow().clone()) {
+            Some(p) => Some(self.project_root(&p)),
+            None => self.workspace.borrow().clone(),
+        }
     }
 
     fn diagnostics_changed(self: &Rc<Self>, uri: &str) {
@@ -3236,7 +3239,7 @@ impl Workbench {
 
     /// Tasks: Run Task (or Ctrl+Shift+B, the default build task).
     fn pick_task(self: &Rc<Self>, group: Option<crate::tasks::Group>) {
-        let Some(root) = self.workspace.borrow().clone() else {
+        let Some(root) = self.active_root() else {
             self.toast("Open a folder to run its tasks");
             return;
         };
@@ -3261,7 +3264,7 @@ impl Workbench {
     }
 
     fn run_task(self: &Rc<Self>, task: crate::tasks::Task) {
-        let Some(root) = self.workspace.borrow().clone() else { return };
+        let Some(root) = self.active_root() else { return };
         self.save_all_quietly();
         self.last_task.replace(Some(task.clone()));
         self.show_panel_page("terminal");
@@ -4449,7 +4452,7 @@ impl Workbench {
     // ---- debugging ----
 
     fn debugger(&self) -> Option<(crate::extensions::DebuggerSpec, PathBuf)> {
-        let root = self.workspace.borrow().clone()?;
+        let root = self.active_root()?;
         crate::extensions::debugger_for(&self.active_extensions(), &root).map(|d| (d, root))
     }
 
@@ -4927,18 +4930,18 @@ impl Workbench {
 
     /// The open folder's runner, from the extensions.
     fn runner(&self) -> Option<(crate::extensions::RunnerSpec, PathBuf)> {
-        let root = self.workspace.borrow().clone()?;
+        let root = self.active_root()?;
         crate::extensions::runner_for(&self.active_extensions(), &root).map(|r| (r, root))
     }
 
     /// The open folder's device list, from the extensions.
     fn device_list(&self) -> Option<(crate::extensions::DeviceList, PathBuf)> {
-        let root = self.workspace.borrow().clone()?;
+        let root = self.active_root()?;
         crate::extensions::device_list_for(&self.active_extensions(), &root).map(|d| (d, root))
     }
 
     fn extension_command_titles(&self) -> Vec<String> {
-        let Some(root) = self.workspace.borrow().clone() else { return Vec::new() };
+        let Some(root) = self.active_root() else { return Vec::new() };
         crate::extensions::commands_for(&self.active_extensions(), &root).into_iter().map(|c| c.title).collect()
     }
 
@@ -4957,7 +4960,7 @@ impl Workbench {
 
     /// An extension's palette command, run as a task.
     fn run_extension_command(self: &Rc<Self>, title: &str) {
-        let Some(root) = self.workspace.borrow().clone() else { return };
+        let Some(root) = self.active_root() else { return };
         let Some(cmd) = crate::extensions::commands_for(&self.active_extensions(), &root).into_iter().find(|c| c.title == title) else { return };
         let needs_device = cmd.device;
         let go = move |wb: &Rc<Self>, device: String| {
@@ -4980,7 +4983,7 @@ impl Workbench {
 
     /// Starts the Logs panel's stream `index`.
     fn start_log(self: &Rc<Self>, index: usize) {
-        let (Some(spec), Some(root)) = (self.logs.spec(index), self.workspace.borrow().clone()) else {
+        let (Some(spec), Some(root)) = (self.logs.spec(index), self.active_root()) else {
             self.toast("No logs for this folder");
             return;
         };
@@ -4999,7 +5002,7 @@ impl Workbench {
     }
 
     fn update_device_button(&self) {
-        if let Some(root) = self.workspace.borrow().clone() {
+        if let Some(root) = self.active_root() {
             self.logs.set_sources(crate::extensions::logs_for(&self.active_extensions(), &root));
         }
         self.refresh_run_bar();

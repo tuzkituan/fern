@@ -556,6 +556,21 @@ pub fn root_markers(exts: &[Extension]) -> Vec<String> {
     m
 }
 
+/// The project folder a file belongs to. A workspace that is a project
+/// (it has a marker) is one root for everything in it; a folder of projects
+/// gives each file the nearest folder inside it with a marker.
+pub fn project_root(file: &Path, workspace: Option<&Path>, markers: &[String]) -> PathBuf {
+    let has = |d: &Path| markers.iter().any(|m| d.join(m).exists());
+    let parent = file.parent().unwrap_or(Path::new("/"));
+    if let Some(ws) = workspace.filter(|ws| file.starts_with(ws)) {
+        if has(ws) {
+            return ws.to_path_buf();
+        }
+        return parent.ancestors().take_while(|d| d.starts_with(ws)).find(|d| has(d)).unwrap_or(ws).to_path_buf();
+    }
+    parent.ancestors().find(|d| has(d)).unwrap_or(parent).to_path_buf()
+}
+
 /// Snippets for a language.
 #[cfg(test)]
 pub fn snippets_for<'a>(exts: &'a [Extension], lang: &str) -> Vec<&'a Snippet> {
@@ -757,5 +772,23 @@ mod tests {
         assert_eq!(settings_section(&s, None), s);
         let x = expand(&s, Path::new("/tmp/proj"));
         assert_eq!(x["workspaceFolder"]["uri"], "file:///tmp/proj");
+    }
+
+    #[test]
+    fn project_root_in_a_project_or_a_folder_of_projects() {
+        let ws = std::env::temp_dir().join(format!("fern-roots-{}", std::process::id()));
+        let svc = ws.join("svc-a");
+        std::fs::create_dir_all(svc.join("src/users")).unwrap();
+        std::fs::write(svc.join("package.json"), "{}").unwrap();
+        let file = svc.join("src/users/users.service.ts");
+        let markers = vec!["package.json".to_string(), ".git".to_string()];
+        // A folder of projects: the service's own folder.
+        assert_eq!(project_root(&file, Some(&ws), &markers), svc);
+        // A project: the workspace, even for a nested package.
+        std::fs::write(ws.join("package.json"), "{}").unwrap();
+        assert_eq!(project_root(&file, Some(&ws), &markers), ws);
+        // Outside the workspace: the nearest marker.
+        assert_eq!(project_root(&file, Some(Path::new("/nonexistent")), &markers), ws.join("svc-a"));
+        let _ = std::fs::remove_dir_all(&ws);
     }
 }
