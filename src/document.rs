@@ -155,7 +155,13 @@ impl Document {
         end.forward_chars(4096);
         let head = self.buffer.text(&start, &end, false);
         let (ctype, _) = gtk::gio::content_type_guess(name.as_deref(), head.as_bytes());
-        let lang = sourceview5::LanguageManager::default().guess_language(name.as_deref(), Some(&ctype));
+        let manager = sourceview5::LanguageManager::default();
+        // An extension's mapping first (`.env.local` as shell).
+        let lang = name
+            .as_deref()
+            .and_then(crate::extensions::current_language_for_name)
+            .and_then(|id| manager.language(&id))
+            .or_else(|| manager.guess_language(name.as_deref(), Some(&ctype)));
         self.buffer.set_language(lang.as_ref());
     }
 

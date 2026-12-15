@@ -2,6 +2,15 @@
 name = "core"
 description = "Rust, Python, C/C++ and Go language servers"
 
+# Names GtkSourceView does not know: environment files read as shell.
+[[file_type]]
+language = "sh"
+patterns = [".env", ".env.*", "*.env"]
+
+[[file_type]]
+language = "docker"
+patterns = ["Dockerfile.*", "*.Dockerfile"]
+
 [[language_server]]
 name = "rust-analyzer"
 languages = ["rust"]

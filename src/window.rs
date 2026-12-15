@@ -2527,6 +2527,15 @@ impl Workbench {
                 wb.run_runnable(e, r);
             }
         })));
+        if let Some(path) = editor.path.borrow().clone() {
+            let lang = editor.source_language_id().map(|l| lsp::language_id(&l).to_string()).unwrap_or_default();
+            let root = self.project_root(&path);
+            let spec = crate::extensions::test_for(&self.extensions.borrow(), &path, &lang, &root);
+            if spec.is_some() {
+                editor.runnables.tests.replace(spec);
+                crate::runnables::schedule(&editor);
+            }
+        }
         let w = Rc::downgrade(self);
         let ew = Rc::downgrade(&editor);
         editor.on_jump.replace(Some(Rc::new(move || {
@@ -3393,6 +3402,11 @@ impl Workbench {
         use crate::runnables::{package_dir, shell_quote, Kind};
         use crate::tasks::{Group, Task};
         let Some(path) = e.path.borrow().clone() else { return };
+        let spec = e.runnables.tests.borrow().clone();
+        if let (Some(spec), Kind::Test(name)) = (spec, &r.kind) {
+            self.offer_test(e, r.line, spec, path, name.clone());
+            return;
+        }
         let lang = e.source_language_id().unwrap_or_default();
         let marker = if lang == "rust" { "Cargo.toml" } else { "pubspec.yaml" };
         let Some(dir) = package_dir(&path, marker) else {
@@ -3422,8 +3436,40 @@ impl Workbench {
         self.run_task(task);
     }
 
+    /// Run or Debug beside an extension test's play mark: Run in a task
+    /// terminal, Debug as a launch configuration of the test's debug type.
+    fn offer_test(self: &Rc<Self>, e: &Rc<Editor>, line: u32, spec: crate::extensions::TestSpec, path: PathBuf, name: String) {
+        use crate::runnables::shell_quote;
+        let root = self.project_root(&path);
+        let line_cmd = crate::extensions::test_command(&spec.command, &path, &name).iter().map(|a| shell_quote(a)).collect::<Vec<_>>().join(" ");
+        let run = {
+            let (cmd, label) = (format!("cd {} && {line_cmd}", shell_quote(&root.to_string_lossy())), format!("{}: {name}", spec.name));
+            Box::new(move |wb: &Rc<Self>| {
+                wb.run_task(crate::tasks::Task { label: label.clone(), command: cmd.clone(), group: crate::tasks::Group::Test, default: false })
+            }) as Box<dyn Fn(&Rc<Self>)>
+        };
+        let debug = Box::new(move |wb: &Rc<Self>| {
+            let Some((dbg, _)) = wb.debugger() else {
+                wb.toast("No debugger for this project");
+                return;
+            };
+            let config = json!({"type": spec.debug_type, "request": "launch", "name": name, "command": line_cmd, "cwd": root});
+            wb.launch_with(dbg, root.clone(), Some(config));
+        }) as Box<dyn Fn(&Rc<Self>)>;
+        self.offer_at(e, line, vec![("Run", run), ("Debug", debug)]);
+    }
+
     /// Run or Debug, beside `main()`'s play mark, through the project's runner.
     fn offer_run_debug(self: &Rc<Self>, e: &Rc<Editor>, line: u32) {
+        let choices = [("Run", "run-app"), ("Debug", "debug-continue")]
+            .into_iter()
+            .map(|(label, action)| (label, Box::new(move |wb: &Rc<Self>| { wb.run_action(action); }) as Box<dyn Fn(&Rc<Self>)>))
+            .collect();
+        self.offer_at(e, line, choices);
+    }
+
+    /// A popover of choices beside a play mark.
+    fn offer_at(self: &Rc<Self>, e: &Rc<Editor>, line: u32, choices: Vec<(&str, Box<dyn Fn(&Rc<Self>)>)>) {
         let Some(it) = e.buffer.iter_at_line(line as i32) else { return };
         let (y, h) = e.view.line_yrange(&it);
         let (_, wy) = e.view.buffer_to_window_coords(gtk::TextWindowType::Widget, 0, y);
@@ -3432,14 +3478,14 @@ impl Workbench {
         pop.set_position(gtk::PositionType::Right);
         pop.set_pointing_to(Some(&gtk::gdk::Rectangle::new(0, wy, 1, h)));
         let bx = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        for (label, action) in [("Run", "run-app"), ("Debug", "debug-continue")] {
+        for (label, act) in choices {
             let b = gtk::Button::builder().label(label).build();
             b.add_css_class("flat");
             let (w, p) = (Rc::downgrade(self), pop.clone());
             b.connect_clicked(move |_| {
                 p.popdown();
                 if let Some(wb) = w.upgrade() {
-                    wb.run_action(action);
+                    act(&wb);
                 }
             });
             bx.append(&b);

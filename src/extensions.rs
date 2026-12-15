@@ -25,11 +25,42 @@ pub struct Extension {
     pub color: Vec<ColorSpec>,
     pub debugger: Vec<DebuggerSpec>,
     pub snippets: Vec<SnippetFile>,
+    pub file_type: Vec<FileTypeSpec>,
+    pub test: Vec<TestSpec>,
     /// Where it was loaded from (None for a built-in).
     #[serde(skip)]
     pub dir: Option<PathBuf>,
     #[serde(skip)]
     pub loaded_snippets: Vec<Snippet>,
+}
+
+/// Files that take a language their names do not tell (`.env` as shell).
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct FileTypeSpec {
+    /// A GtkSourceView language id.
+    pub language: String,
+    /// File names, with one `*` allowed: `.env.*`, `Dockerfile.*`.
+    pub patterns: Vec<String>,
+}
+
+/// Tests in a file, each with a play mark that runs or debugs it.
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct TestSpec {
+    pub name: String,
+    pub languages: Vec<String>,
+    /// File names, with one `*` allowed: `*.spec.ts`.
+    pub files: Vec<String>,
+    pub activation: Vec<String>,
+    /// A regex run on each line; its `name` group is the test's title
+    /// (or the first of `name2`, `name3`... that matched, for alternatives).
+    pub pattern: String,
+    /// Runs one test: `{file}` is the path, `{name}` the title as a regex.
+    pub command: Vec<String>,
+    /// Debugs a test as a launch configuration of this type whose `command`
+    /// is `command` as a shell line (node-terminal for js-debug).
+    pub debug_type: String,
 }
 
 #[derive(Deserialize, Clone, Debug, PartialEq)]
@@ -569,6 +600,40 @@ pub fn root_markers(exts: &[Extension]) -> Vec<String> {
     m
 }
 
+/// The language a file's name asks for, if an extension maps it.
+pub fn language_for_name(types: &[FileTypeSpec], name: &str) -> Option<String> {
+    types.iter().find(|f| f.patterns.iter().any(|p| glob_match(p, name))).map(|f| f.language.clone())
+}
+
+/// The test kind for a file in a project, if any.
+pub fn test_for(exts: &[Extension], file: &Path, lang: &str, root: &Path) -> Option<TestSpec> {
+    let name = file.file_name()?.to_string_lossy();
+    exts.iter()
+        .flat_map(|e| e.test.iter())
+        .find(|t| t.languages.iter().any(|l| l == lang) && t.files.iter().any(|p| glob_match(p, &name)) && active_in(&t.activation, root))
+        .cloned()
+}
+
+/// The tests of a text: (line, title) for each line the pattern matches.
+pub fn find_tests(spec: &TestSpec, text: &str) -> Vec<(i32, String)> {
+    let Ok(re) = regex::Regex::new(&spec.pattern) else { return Vec::new() };
+    let names: Vec<&str> = re.capture_names().flatten().filter(|n| n.starts_with("name")).collect();
+    text.lines()
+        .enumerate()
+        .filter_map(|(i, l)| {
+            let c = re.captures(l)?;
+            Some((i as i32, names.iter().find_map(|n| c.name(n))?.as_str().to_string()))
+        })
+        .collect()
+}
+
+/// A test's command: `{file}` and `{name}` (the title as a regex) filled in.
+pub fn test_command(argv: &[String], file: &Path, name: &str) -> Vec<String> {
+    let file = file.to_string_lossy();
+    let name = regex::escape(name);
+    argv.iter().map(|a| a.replace("{file}", &file).replace("{name}", &name)).collect()
+}
+
 /// The project folder a file belongs to. A workspace that is a project
 /// (it has a marker) is one root for everything in it; a folder of projects
 /// gives each file the nearest folder inside it with a marker.
@@ -595,6 +660,8 @@ thread_local! {
     static SNIPPETS: std::cell::RefCell<Vec<Snippet>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Their color formats, compiled, for swatches.
     static COLORS: std::cell::RefCell<Vec<std::rc::Rc<crate::colors::Rule>>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Their file-name to language mappings.
+    static FILE_TYPES: std::cell::RefCell<Vec<FileTypeSpec>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Makes these extensions' snippets and color formats the ones in use.
@@ -603,6 +670,12 @@ pub fn use_snippets(exts: &[Extension]) {
     SNIPPETS.with(|s| *s.borrow_mut() = all);
     let colors = exts.iter().flat_map(|e| e.color.iter()).filter_map(crate::colors::compile).map(std::rc::Rc::new).collect();
     COLORS.with(|c| *c.borrow_mut() = colors);
+    FILE_TYPES.with(|f| *f.borrow_mut() = exts.iter().flat_map(|e| e.file_type.iter().cloned()).collect());
+}
+
+/// The language the loaded extensions give a file name, if any.
+pub fn current_language_for_name(name: &str) -> Option<String> {
+    FILE_TYPES.with(|f| language_for_name(&f.borrow(), name))
 }
 
 /// The color formats for a language.
@@ -788,6 +861,25 @@ mod tests {
         assert_eq!(settings_section(&s, None), s);
         let x = expand(&s, Path::new("/tmp/proj"));
         assert_eq!(x["workspaceFolder"]["uri"], "file:///tmp/proj");
+    }
+
+    #[test]
+    fn tests_and_file_types_from_the_builtins() {
+        let e = exts();
+        let types: Vec<FileTypeSpec> = e.iter().flat_map(|x| x.file_type.iter().cloned()).collect();
+        assert_eq!(language_for_name(&types, ".env.staging").as_deref(), Some("sh"));
+        assert_eq!(language_for_name(&types, ".env").as_deref(), Some("sh"));
+        assert_eq!(language_for_name(&types, "prod.env").as_deref(), Some("sh"));
+        assert_eq!(language_for_name(&types, "Dockerfile.dev").as_deref(), Some("docker"));
+        assert_eq!(language_for_name(&types, "main.ts"), None);
+        let jest = e.iter().flat_map(|x| x.test.iter()).find(|t| t.name == "Jest").unwrap().clone();
+        let src = "describe('UsersService', () => {\n  it(\"finds a user (by id)\", async () => {\n  test.only(`works`, () => {});\n  const it2 = 1;\n";
+        assert_eq!(
+            find_tests(&jest, src),
+            [(0, "UsersService".to_string()), (1, "finds a user (by id)".to_string()), (2, "works".to_string())]
+        );
+        let argv = test_command(&jest.command, Path::new("/p/a.spec.ts"), "finds a user (by id)");
+        assert_eq!(argv, ["npx", "jest", "/p/a.spec.ts", "-t", "finds a user \\(by id\\)"]);
     }
 
     #[test]

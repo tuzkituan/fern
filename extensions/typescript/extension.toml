@@ -89,3 +89,14 @@ runtimeExecutable = "/bin/sh"
 runtimeArgs = ["-c", "${config:command}"]
 console = "integratedTerminal"
 skipFiles = ["<node_internals>/**"]
+
+# Jest: a play mark beside each describe, it and test of a spec file runs
+# or debugs it.
+[[test]]
+name = "Jest"
+languages = ["typescript", "javascript", "typescriptreact", "javascriptreact"]
+files = ["*.spec.ts", "*.test.ts", "*.spec.js", "*.test.js", "*.spec.tsx", "*.test.tsx", "*.e2e-spec.ts"]
+activation = ["package.json#jest"]
+pattern = """^\\s*(?:describe|it|test)(?:\\.only)?\\s*\\(\\s*(?:'(?P<name>[^']*)'|"(?P<name2>[^"]*)"|`(?P<name3>[^`]*)`)"""
+command = ["npx", "jest", "{file}", "-t", "{name}"]
+debug_type = "node-terminal"

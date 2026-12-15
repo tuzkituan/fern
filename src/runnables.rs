@@ -151,6 +151,9 @@ pub struct State {
     timer: RefCell<Option<glib::SourceId>>,
     /// Runs one (set by the window): the editor, the runnable.
     pub on_run: RefCell<Option<Rc<dyn Fn(&Rc<Editor>, &Runnable)>>>,
+    /// An extension's tests for this file (Jest in a spec file), set by
+    /// the window; they take the place of the built-in ones.
+    pub tests: RefCell<Option<crate::extensions::TestSpec>>,
 }
 
 pub fn install(e: &Rc<Editor>) {
@@ -178,7 +181,7 @@ pub fn install(e: &Rc<Editor>) {
     });
 }
 
-fn schedule(e: &Rc<Editor>) {
+pub fn schedule(e: &Rc<Editor>) {
     if let Some(id) = e.runnables.timer.take() {
         id.remove();
     }
@@ -193,12 +196,14 @@ fn schedule(e: &Rc<Editor>) {
 }
 
 fn refresh(e: &Editor) {
-    let list = match e.source_language_id() {
-        Some(lang) => {
-            let (s, end) = e.buffer.bounds();
-            find(&lang, &e.buffer.text(&s, &end, true))
-        }
-        None => Vec::new(),
+    let (s, end) = e.buffer.bounds();
+    let list = match (e.runnables.tests.borrow().as_ref(), e.source_language_id()) {
+        (Some(spec), _) => crate::extensions::find_tests(spec, &e.buffer.text(&s, &end, true))
+            .into_iter()
+            .map(|(line, name)| Runnable { line: line as u32, kind: Kind::Test(name) })
+            .collect(),
+        (None, Some(lang)) => find(&lang, &e.buffer.text(&s, &end, true)),
+        (None, None) => Vec::new(),
     };
     e.runnables.gutter.imp().lines.replace(list.iter().map(|r| r.line).collect());
     e.runnables.gutter.queue_draw();
