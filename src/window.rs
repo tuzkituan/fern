@@ -211,7 +211,10 @@ const CSS: &str = "
 .fern-sidebar .navigation-sidebar > row { min-height: 26px; padding: 0 8px; margin: 0 6px; }
 .fern-headerbar { background-color: var(--fern-bg); box-shadow: inset 0 -1px var(--fern-line); }
 .fern-body { background-color: var(--fern-bg); }
-.fern-body > separator, .fern-body paned > separator { background: var(--fern-line); min-width: 1px; min-height: 1px; }
+.fern-body > separator, .fern-body paned > separator { background: none; min-width: 1px; min-height: 1px; }
+/* Drawn as the other borders are (an inset line), or it comes out brighter. */
+.fern-body.horizontal > separator, .fern-body paned.horizontal > separator { box-shadow: inset 1px 0 var(--fern-line); }
+.fern-body.vertical > separator, .fern-body paned.vertical > separator { box-shadow: inset 0 1px var(--fern-line); }
 /* As tall as its buttons, so titles line up whether a view has buttons or not. */
 .fern-sidebar-header { padding: 6px 6px 6px 14px; min-height: 34px; }
 .fern-sidebar-header .heading { font-size: 0.95em; }
