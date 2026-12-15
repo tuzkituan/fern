@@ -115,7 +115,7 @@ impl SettingsPage {
         };
         // Each list offers only the schemes made for its mode (and those that don't say).
         // `dark` limits the list to that kind; None lists every theme.
-        let scheme = |g: &adw::PreferencesGroup, title: &str, subtitle: &str, dark: Option<bool>, value: &str, set: fn(&mut Settings, String)| {
+        let scheme_row = |title: &str, subtitle: &str, dark: Option<bool>, value: &str, set: fn(&mut Settings, String)| {
             let ids: Vec<String> = sourceview5::StyleSchemeManager::default()
                 .scheme_ids()
                 .iter()
@@ -142,13 +142,15 @@ impl SettingsPage {
                     c(Box::new(move |s| set(s, v)));
                 }
             });
-            add(g, row.upcast_ref(), title, subtitle);
+            row
         };
         let font = |g: &adw::PreferencesGroup, title: &str, subtitle: &str, value: &str, set: fn(&mut Settings, String)| {
             let button = gtk::FontDialogButton::new(Some(gtk::FontDialog::builder().title(title).build()));
             button.set_font_desc(&pango::FontDescription::from_string(value));
             button.set_valign(gtk::Align::Center);
             button.set_use_size(false);
+            button.add_css_class("flat");
+            button.add_css_class("fern-font-button");
             let c = change.clone();
             button.connect_font_desc_notify(move |b| {
                 if let Some(d) = b.font_desc() {
@@ -167,6 +169,8 @@ impl SettingsPage {
             let shown = if value.is_empty() { crate::settings::system_font() } else { value.to_string() };
             button.set_font_desc(&pango::FontDescription::from_string(&shown));
             button.set_valign(gtk::Align::Center);
+            button.add_css_class("flat");
+            button.add_css_class("fern-font-button");
             let c = change.clone();
             button.connect_font_desc_notify(move |b| {
                 if let Some(d) = b.font_desc() {
@@ -196,11 +200,30 @@ impl SettingsPage {
         };
 
         let g = group("Appearance", None);
-        scheme(&g, "Color Theme", "Colors of the editor and the interface; a dark theme makes the interface dark", None, &s.color_theme, |s, v| s.color_theme = v);
-        switch(&g, "Auto Detect Color Scheme", "Follow the system's light or dark mode with the preferred themes below", s.auto_detect_color_scheme, |s, v| s.auto_detect_color_scheme = v);
+        let (title, subtitle) = ("Color Theme", "Colors of the editor and the interface; a dark theme makes the interface dark");
+        let theme = scheme_row(title, subtitle, None, &s.color_theme, |s, v| s.color_theme = v);
+        // Auto Detect picks one of its two themes instead, so it greys this out.
+        theme.set_sensitive(!s.auto_detect_color_scheme);
+        add(&g, theme.upcast_ref(), title, subtitle);
+        // Auto Detect holds the two themes it switches between.
+        let (title, subtitle) = ("Auto Detect Color Scheme", "Follow the system's light or dark mode");
+        let auto = adw::ExpanderRow::builder()
+            .title(title)
+            .subtitle(subtitle)
+            .show_enable_switch(true)
+            .enable_expansion(s.auto_detect_color_scheme)
+            .expanded(s.auto_detect_color_scheme)
+            .build();
+        auto.add_row(&scheme_row("Light Theme", "When the system is light", Some(false), &s.editor_scheme_light, |s, v| s.editor_scheme_light = v));
+        auto.add_row(&scheme_row("Dark Theme", "When the system is dark", Some(true), &s.editor_scheme_dark, |s, v| s.editor_scheme_dark = v));
+        let c = change.clone();
+        auto.connect_enable_expansion_notify(move |r| {
+            let v = r.enables_expansion();
+            theme.set_sensitive(!v);
+            c(Box::new(move |s| s.auto_detect_color_scheme = v));
+        });
+        add(&g, auto.upcast_ref(), title, "preferred light dark theme");
         app_font(&g, &s.app_font);
-        scheme(&g, "Preferred Light Theme", "Used with Auto Detect when the system is light", Some(false), &s.editor_scheme_light, |s, v| s.editor_scheme_light = v);
-        scheme(&g, "Preferred Dark Theme", "Used with Auto Detect when the system is dark", Some(true), &s.editor_scheme_dark, |s, v| s.editor_scheme_dark = v);
 
         let g = group("Editor", None);
         font(&g, "Font", "Family and size of editor text", &s.font, |s, v| s.font = v);

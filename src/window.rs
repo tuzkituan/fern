@@ -260,6 +260,7 @@ popover.fern-peek.warning > contents { border-top: 2px solid #e5a50a; }
 .fern-section-header { border-radius: 0; padding: 2px 6px 2px 14px; min-height: 22px; }
 .fern-section-header label { font-size: 0.9em; font-weight: bold; }
 .fern-mini { min-height: 18px; min-width: 18px; padding: 0; }
+.fern-font-button label { font-weight: normal; }
 .fern-sym-fn { color: #b180d7; }
 .fern-sym-type { color: #ee9d28; }
 .fern-sym-field { color: #75beff; }
