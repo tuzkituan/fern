@@ -98,6 +98,12 @@ pub struct DebuggerSpec {
     /// The `type` of matching `.vscode/launch.json` configurations.
     #[serde(rename = "type")]
     pub kind: String,
+    /// Other launch.json types the adapter runs (js-debug: "node-terminal").
+    pub types: Vec<String>,
+    /// For a launch.json type the adapter cannot take as it is, the
+    /// arguments to send instead; `${config:key}` is the configuration's
+    /// value (js-debug runs node-terminal's `command` as a pwa-node launch).
+    pub adapt: std::collections::BTreeMap<String, Value>,
     pub activation: Vec<String>,
     pub command: Vec<String>,
     /// Asks for a device first; `${device}` in the arguments is its id.
@@ -535,6 +541,13 @@ pub fn device_list_for(exts: &[Extension], root: &Path) -> Option<DeviceList> {
 }
 
 /// The debugger for a project (F5), if an extension has one for it.
+impl DebuggerSpec {
+    /// Whether it runs launch.json configurations of type `t`.
+    pub fn runs(&self, t: &str) -> bool {
+        self.kind == t || self.types.iter().any(|x| x == t)
+    }
+}
+
 pub fn debugger_for(exts: &[Extension], root: &Path) -> Option<DebuggerSpec> {
     exts.iter().flat_map(|e| e.debugger.iter()).find(|d| active_in(&d.activation, root)).cloned()
 }
@@ -649,6 +662,9 @@ mod tests {
         let stful = snippets_for(&e, "dart").into_iter().find(|s| s.prefix == "stful").unwrap();
         assert!(stful.body.contains("createState()"));
         assert!(snippets_for(&e, "typescriptreact").iter().any(|s| s.prefix == "rfc"));
+        let nest = e.iter().flat_map(|x| x.debugger.iter()).find(|d| d.name == "NestJS").unwrap();
+        assert!(nest.runs("node-terminal") && nest.runs("node") && !nest.runs("dart"));
+        assert_eq!(nest.adapt["node-terminal"]["runtimeArgs"][1], "${config:command}");
     }
 
     #[test]

@@ -82,8 +82,9 @@ impl Adapter {
 
     /// `open` makes the streams (on a thread: connecting may wait).
     /// `on_event(event, body)` gets events, `("fern.startDebugging", args)`
-    /// for a child session the adapter asks for, and `("fern.exit", null)`
-    /// when the connection ends.
+    /// for a child session the adapter asks for, `("fern.runInTerminal",
+    /// args)` for a program to run in a terminal (js-debug's node-terminal),
+    /// and `("fern.exit", null)` when the connection ends.
     fn with_io(
         child: Option<Child>,
         open: impl FnOnce() -> Option<(Box<dyn Read + Send>, Box<dyn Write + Send>)> + Send + 'static,
@@ -127,9 +128,8 @@ impl Adapter {
                         }
                     }
                     Some("event") => on_event(msg["event"].as_str().unwrap_or(""), &msg["body"]),
-                    // Child sessions are handled; runInTerminal is not.
                     Some("request") => {
-                        let ok = msg["command"] == "startDebugging";
+                        let ok = matches!(msg["command"].as_str(), Some("startDebugging" | "runInTerminal"));
                         let seq = a.next_seq();
                         let mut reply = json!({"seq": seq, "type": "response", "request_seq": msg["seq"], "command": msg["command"], "success": ok});
                         if !ok {
@@ -137,7 +137,7 @@ impl Adapter {
                         }
                         let _ = a.writer.send(frame(&reply));
                         if ok {
-                            on_event("fern.startDebugging", &msg["arguments"]);
+                            on_event(&format!("fern.{}", msg["command"].as_str().unwrap_or("")), &msg["arguments"]);
                         }
                     }
                     _ => {}

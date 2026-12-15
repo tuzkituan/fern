@@ -25,11 +25,50 @@ install = "bun add -g typescript-language-server typescript"
 languages = ["javascriptreact", "typescriptreact"]
 path = "snippets/react.json"
 
+# NestJS services: F5 runs `npm run start:dev` through js-debug, in a terminal
+# tab, and debugs every Node process it starts, so breakpoints hold across
+# watch restarts. launch.json configurations are used when present.
+[[debugger]]
+name = "NestJS"
+type = "nestjs"
+types = ["node", "pwa-node", "node-terminal"]
+activation = ["package.json#@nestjs/core"]
+connect = "tcp"
+command = ["node", "${home}/.local/share/fern/adapters/js-debug/src/dapDebugServer.js", "${port}", "127.0.0.1"]
+requires = "${home}/.local/share/fern/adapters/js-debug/src/dapDebugServer.js"
+install = "mkdir -p ~/.local/share/fern/adapters && curl -fsSL https://github.com/microsoft/vscode-js-debug/releases/download/v1.140.1/js-debug-dap-v1.140.1.tar.gz | tar xz -C ~/.local/share/fern/adapters"
+
+[debugger.arguments]
+type = "pwa-node"
+request = "launch"
+runtimeExecutable = "/bin/sh"
+runtimeArgs = ["-c", "npm run start:dev"]
+console = "integratedTerminal"
+cwd = "${workspaceFolder}"
+skipFiles = ["<node_internals>/**"]
+
+# js-debug outside VS Code cannot open VS Code's terminal: node-terminal's
+# command runs through a shell instead, with the same debugging.
+[debugger.adapt.node-terminal]
+type = "pwa-node"
+request = "launch"
+runtimeExecutable = "/bin/sh"
+runtimeArgs = ["-c", "${config:command}"]
+console = "integratedTerminal"
+skipFiles = ["<node_internals>/**"]
+
+# Ctrl+F5: the service without the debugger.
+[[runner]]
+name = "NestJS"
+activation = ["package.json#@nestjs/core"]
+command = ["npm", "run", "start:dev"]
+
 # F5 debugs the open file with Node through js-debug, which serves DAP over
 # TCP and runs the program in a child session.
 [[debugger]]
 name = "Node"
 type = "node"
+types = ["pwa-node", "node-terminal"]
 activation = ["package.json"]
 connect = "tcp"
 command = ["node", "${home}/.local/share/fern/adapters/js-debug/src/dapDebugServer.js", "${port}", "127.0.0.1"]
@@ -41,4 +80,12 @@ type = "pwa-node"
 request = "launch"
 program = "${file}"
 cwd = "${workspaceFolder}"
+skipFiles = ["<node_internals>/**"]
+
+[debugger.adapt.node-terminal]
+type = "pwa-node"
+request = "launch"
+runtimeExecutable = "/bin/sh"
+runtimeArgs = ["-c", "${config:command}"]
+console = "integratedTerminal"
 skipFiles = ["<node_internals>/**"]

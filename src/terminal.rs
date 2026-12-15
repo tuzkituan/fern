@@ -176,6 +176,12 @@ impl Terminals {
         page
     }
 
+    /// A debug adapter's runInTerminal: the program in a tab of its own.
+    pub fn run_in_terminal(self: &Rc<Self>, title: &str, argv: &[String], cwd: &Path, env: &[String]) {
+        let term = self.program_terminal_with_env(argv, cwd, env, |_| {});
+        self.new_page(title, "fern-debug-symbolic", &term);
+    }
+
     /// Removes a terminal; the tab closes with its last one.
     fn remove(&self, t: &vte4::Terminal) {
         let Some(parent) = t.parent() else { return };
@@ -490,14 +496,20 @@ impl Terminals {
     /// A terminal running one program (the Run panel), with links and find;
     /// `on_exit` gets its exit status.
     pub fn program_terminal(self: &Rc<Self>, argv: &[String], cwd: &Path, on_exit: impl Fn(i32) + 'static) -> vte4::Terminal {
+        self.program_terminal_with_env(argv, cwd, &[], on_exit)
+    }
+
+    /// The same, with `NAME=value` entries added to the environment.
+    fn program_terminal_with_env(self: &Rc<Self>, argv: &[String], cwd: &Path, env: &[String], on_exit: impl Fn(i32) + 'static) -> vte4::Terminal {
         let term = self.base_terminal(Some(cwd));
         term.set_scroll_on_keystroke(true);
         let args: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let env: Vec<&str> = env.iter().map(String::as_str).collect();
         term.spawn_async(
             vte4::PtyFlags::DEFAULT,
             Some(&cwd.to_string_lossy()),
             &args,
-            &[],
+            &env,
             glib::SpawnFlags::SEARCH_PATH,
             || {},
             -1,

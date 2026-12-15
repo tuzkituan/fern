@@ -102,6 +102,7 @@ pub const COMMANDS: &[Command] = &[
     Command { title: "Trigger Parameter Hints", action: "signature-help" },
     Command { title: "View: Split Editor", action: "split-editor" },
     Command { title: "Debug: Start Debugging / Continue", action: "debug-continue" },
+    Command { title: "Debug: Select and Start Debugging", action: "debug-select" },
     Command { title: "Debug: Toggle Breakpoint", action: "toggle-breakpoint" },
     Command { title: "Debug: Step Over", action: "debug-step-over" },
     Command { title: "Debug: Step Into", action: "debug-step-into" },
@@ -429,6 +430,8 @@ pub struct Workbench {
     install_offered: RefCell<std::collections::HashSet<String>>,
     workspace: RefCell<Option<PathBuf>>,
     files: RefCell<Option<Rc<Vec<String>>>>,
+    /// The launch configuration picked for each project, by name.
+    launch_choice: RefCell<std::collections::HashMap<PathBuf, String>>,
     /// Each project's .vscode/settings.json, with the file's time when read.
     project_settings: RefCell<std::collections::HashMap<PathBuf, (Option<std::time::SystemTime>, Rc<crate::project_settings::ProjectSettings>)>>,
     untitled: Cell<u32>,
@@ -838,6 +841,7 @@ impl Workbench {
             install_offered: RefCell::default(),
             workspace: RefCell::default(),
             files: RefCell::default(),
+            launch_choice: RefCell::default(),
             project_settings: RefCell::default(),
             untitled: Cell::new(0),
             css,
@@ -1300,6 +1304,12 @@ impl Workbench {
                 false => self.run_reload(name == "run-restart"),
             },
             "debug-continue" => self.start_debug(),
+            "debug-select" => {
+                if let Some(root) = self.active_root() {
+                    self.launch_choice.borrow_mut().remove(&root);
+                }
+                self.start_debug();
+            }
             "debug-pause" => self.debug_step("pause"),
             "debug-step-over" => self.debug_step("next"),
             "debug-step-into" => self.debug_step("stepIn"),
@@ -4561,32 +4571,78 @@ impl Workbench {
             self.run_app();
             return;
         };
-        if spec.device {
-            self.with_device(move |wb, id| wb.launch_debug(spec, root, id));
-        } else {
-            self.launch_debug(spec, root, String::new());
+        let configs = self.launch_configs(&spec, &root);
+        let remembered = self.launch_choice.borrow().get(&root).cloned();
+        let chosen = match configs.len() {
+            0 => Some(None),
+            1 => Some(configs.first().cloned()),
+            _ => remembered.and_then(|n| configs.iter().find(|c| c["name"] == n.as_str()).cloned()).map(Some),
+        };
+        match chosen {
+            Some(config) => self.launch_with(spec, root, config),
+            None => self.pick_launch_config(spec, root, configs),
         }
     }
 
-    /// Launch arguments: the extension's, under a launch.json
-    /// configuration of the same type, with variables filled in.
-    fn debug_arguments(&self, spec: &crate::extensions::DebuggerSpec, root: &Path, device: &str) -> Value {
-        let mut args = if spec.arguments.is_object() { spec.arguments.clone() } else { json!({}) };
+    /// The project's launch.json configurations the debugger runs.
+    fn launch_configs(&self, spec: &crate::extensions::DebuggerSpec, root: &Path) -> Vec<Value> {
         let launch = std::fs::read_to_string(root.join(".vscode/launch.json")).ok().and_then(|t| crate::dap::parse_jsonc(&t));
-        let config = launch.as_ref().and_then(|l| l["configurations"].as_array()?.iter().find(|c| c["type"] == spec.kind.as_str()).cloned());
-        if let Some(Value::Object(c)) = config {
-            for (k, v) in c {
-                if !matches!(k.as_str(), "name" | "type" | "request") {
-                    args[k] = v;
+        launch.as_ref().and_then(|l| l["configurations"].as_array()).into_iter().flatten().filter(|c| c["type"].as_str().is_some_and(|t| spec.runs(t))).cloned().collect()
+    }
+
+    /// Several configurations: asks which, and remembers it for the project.
+    fn pick_launch_config(self: &Rc<Self>, spec: crate::extensions::DebuggerSpec, root: PathBuf, configs: Vec<Value>) {
+        let items = configs.iter().map(|c| (c["name"].as_str().unwrap_or("Unnamed").to_string(), c["command"].as_str().or(c["program"].as_str()).unwrap_or("").to_string())).collect();
+        let w = Rc::downgrade(self);
+        palette::pick(&self.window, "Select the launch configuration", items, move |i| {
+            let Some(wb) = w.upgrade() else { return };
+            let config = configs[i].clone();
+            wb.launch_choice.borrow_mut().insert(root.clone(), config["name"].as_str().unwrap_or("").to_string());
+            wb.launch_with(spec.clone(), root.clone(), Some(config));
+        });
+    }
+
+    fn launch_with(self: &Rc<Self>, spec: crate::extensions::DebuggerSpec, root: PathBuf, config: Option<Value>) {
+        if spec.device {
+            self.with_device(move |wb, id| wb.launch_debug(spec, root, id, config));
+        } else {
+            self.launch_debug(spec, root, String::new(), config);
+        }
+    }
+
+    /// Launch arguments: a launch.json configuration of the debugger's own
+    /// type over the extension's, one of another type (node-terminal) as
+    /// it is; with variables filled in. `request` says launch or attach.
+    fn debug_arguments(&self, spec: &crate::extensions::DebuggerSpec, root: &Path, device: &str, config: Option<&Value>) -> Value {
+        let own = config.is_none_or(|c| c["type"] == spec.kind.as_str());
+        let adapt = config.and_then(|c| Some((spec.adapt.get(c["type"].as_str()?)?, c)));
+        let args = if let Some((template, c)) = adapt {
+            let vars: Vec<(String, String)> =
+                c.as_object().into_iter().flatten().filter_map(|(k, v)| Some((format!("config:{k}"), v.as_str()?.to_string()))).collect();
+            let vars: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            let mut a = crate::dap::substitute(template, &vars);
+            a["cwd"] = c.get("cwd").cloned().unwrap_or(json!("${workspaceFolder}"));
+            if let Some(env) = c.get("env") {
+                a["env"] = env.clone();
+            }
+            a
+        } else {
+            let mut a = if own && spec.arguments.is_object() { spec.arguments.clone() } else { json!({"cwd": "${workspaceFolder}"}) };
+            if let Some(Value::Object(c)) = config {
+                for (k, v) in c {
+                    if k != "name" && !(own && k == "type") {
+                        a[k.as_str()] = v.clone();
+                    }
                 }
             }
-        }
+            a
+        };
         let file = self.active_editor().and_then(|e| e.path.borrow().clone()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         let root = root.to_string_lossy();
         crate::dap::substitute(&args, &[("workspaceFolder", &root), ("file", &file), ("device", device)])
     }
 
-    fn launch_debug(self: &Rc<Self>, spec: crate::extensions::DebuggerSpec, root: PathBuf, device: String) {
+    fn launch_debug(self: &Rc<Self>, spec: crate::extensions::DebuggerSpec, root: PathBuf, device: String, config: Option<Value>) {
         let home = glib::home_dir().to_string_lossy().into_owned();
         let requires = spec.requires.replace("${home}", &home);
         if !requires.is_empty() && !Path::new(&requires).exists() {
@@ -4600,7 +4656,7 @@ impl Workbench {
             overlay.add_toast(toast);
             return;
         }
-        let args = self.debug_arguments(&spec, &root, &device);
+        let args = self.debug_arguments(&spec, &root, &device, config.as_ref());
         self.save_all_quietly();
         self.debug.clear_console();
         self.show_sidebar_page("debug");
@@ -4678,7 +4734,8 @@ impl Workbench {
                 }
             }
             // The launch reply may come after configurationDone.
-            let reply = adapter.request("launch", args).await;
+            let request = args["request"].as_str().unwrap_or("launch").to_string();
+            let reply = adapter.request(&request, args).await;
             if let (Err(e), Some(wb)) = (reply, w.upgrade()) {
                 wb.debug.print(&format!("Launch failed: {e}\n"), "stderr");
                 wb.toast(&format!("Launch failed: {e}"));
@@ -4736,11 +4793,30 @@ impl Workbench {
             return;
         };
         // A parent that handed over to a child: only its output and end matter.
-        if !Rc::ptr_eq(&s, &active) && !matches!(ev, "output" | "terminated" | "fern.exit" | "fern.startDebugging") {
+        if !Rc::ptr_eq(&s, &active) && !matches!(ev, "output" | "terminated" | "fern.exit" | "fern.startDebugging" | "fern.runInTerminal") {
             return;
         }
         match ev {
             "fern.startDebugging" => self.start_child_session(&s, body),
+            "fern.runInTerminal" => {
+                let mut argv: Vec<String> = body["args"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(String::from)).collect();
+                // A command line, as js-debug's node-terminal sends "npm run start:dev".
+                if body["argsCanBeInterpretedByShell"] == true {
+                    argv = vec!["/bin/sh".into(), "-c".into(), argv.join(" ")];
+                }
+                let cwd = body["cwd"].as_str().map(PathBuf::from).or_else(|| self.active_root()).unwrap_or_else(glib::home_dir);
+                // Null values unset a variable; VTE only adds, so they are left out.
+                let env: Vec<String> = body["env"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(k, v)| v.as_str().map(|v| format!("{k}={v}")))
+                    .collect();
+                if !argv.is_empty() {
+                    self.show_panel_page("terminal");
+                    self.terminals.run_in_terminal(body["title"].as_str().unwrap_or("Debug"), &argv, &cwd, &env);
+                }
+            }
             "initialized" if s.configured.get() => {}
             "initialized" => {
                 let files: Vec<PathBuf> = self.breakpoints.borrow().keys().cloned().collect();
